@@ -1,0 +1,299 @@
+"""Smoke-test the real local Web -> executor -> PTY -> pinned Codex chain.
+
+Run with a disposable account on Windows. Supply a built local distribution
+directory containing both executables and codex-agent. Only the Responses
+upstream is synthetic. The fixture selects Full Access only for two fixed commands guarded by the
+random temporary cwd. Never use a personal Codex home or real credentials.
+"""
+import argparse
+import base64
+import contextlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import subprocess
+import tempfile
+import threading
+import time
+
+
+MODEL = "fixture"
+PROMPTS = ("FIRST" + secrets.token_hex(5), "SECOND" + secrets.token_hex(5))
+REPLIES = ("ONE" + secrets.token_hex(5), "TWO" + secrets.token_hex(5))
+FILE = "pty-" + secrets.token_hex(8) + ".txt"
+CONTENTS = ("created-" + secrets.token_hex(8), "modified-" + secrets.token_hex(8))
+FAKE_KEY = "test-" + secrets.token_hex(20)
+VERSION = json.loads(Path(__file__).with_name("codex.json").read_bytes())["version"]
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/v1/responses"
+        length = int(self.headers["Content-Length"])
+        assert 0 < length < 2**20
+        payload = json.loads(self.rfile.read(length))
+        assert payload["model"] == MODEL and payload["stream"]
+        assert FAKE_KEY not in str(payload)
+        tag = secrets.token_hex(8)
+        item = None
+        if payload.get("tools"):
+            turn = len(self.server.calls)
+            assert turn < 2 and PROMPTS[turn] in str(payload["input"])
+            if turn:
+                assert REPLIES[0] in str(payload["input"]), "first reply missing from second turn"
+            path = self.server.project / FILE
+            call_id = "call_ponds_" + str(turn)
+            replies = [event for event in payload["input"] if event.get("type") == "function_call_output"
+                       and event.get("call_id") == call_id]
+            if not replies:
+                assert any(t.get("name") == "exec_command" for t in payload["tools"])
+                if turn:
+                    assert path.read_text() == CONTENTS[0]
+                else:
+                    assert not path.exists()
+                # Exercise the initial cwd, not a command-supplied chdir. The
+                # only tool writes a random file in this disposable project.
+                value = CONTENTS[turn]
+                if os.name == "nt":
+                    expected = str(self.server.project).replace("'", "''")
+                    command = (f"if ((Get-Location).Path -ne '{expected}') {{ exit 2 }}; "
+                               f"Set-Content -LiteralPath {FILE} -Value {value} -NoNewline -Encoding Ascii; "
+                               f"Get-Content -LiteralPath {FILE}")
+                else:
+                    command = (f'test "$PWD" = {shlex.quote(str(self.server.project))} && '
+                               f"printf %s {value} > {FILE} && cat {FILE}")
+                item = {"id": "fc_" + tag, "type": "function_call", "call_id": call_id,
+                        "name": "exec_command", "status": "completed",
+                        "arguments": json.dumps({"cmd": command, "login": False})}
+            else:
+                assert len(replies) == 1 and CONTENTS[turn] in str(replies[0]["output"]), "CLI readback failed"
+                assert path.read_text() == CONTENTS[turn], "wrong file contents on disk"
+                answer = REPLIES[turn]
+                self.server.calls.append(turn)
+        else:
+            answer = '{"title":"Terminal fixture"}'
+        if item is None:
+            item = {"id": "msg_" + tag, "type": "message", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": answer, "annotations": []}]}
+        base = {"id": "resp_" + tag, "object": "response", "created_at": int(time.time()), "model": MODEL}
+        usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+        events = [
+            {"type": "response.created", "response": dict(base, output=[], status="in_progress")},
+            {"type": "response.output_item.done", "output_index": 0, "item": item},
+            {"type": "response.completed", "response": dict(base, output=[item], status="completed", usage=usage)},
+        ]
+        data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@contextlib.contextmanager
+def process(root, name, env, *arguments):
+    target = root / (name + (".exe" if os.name == "nt" else ""))
+    with subprocess.Popen([target, *arguments], env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, cwd=env["HOME"]) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.stdin.write(b"quit\n")
+                child.stdin.flush()
+                try:
+                    child.wait(timeout=22)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    raise
+            assert child.returncode == 0, f"{name} failed with {child.returncode}"
+
+
+class Owner:
+    def __init__(self, web):
+        self.origin, ticket = web.stdout.readline().decode().strip().split("/#ticket=")
+        assert self.origin.startswith("http://127.0.0.1:")
+        self.headers = {"Origin": self.origin, "Content-Type": "application/json"}
+        token = self.post("session", {"ticket": ticket})["token"]
+        self.headers["Authorization"] = "Bearer " + token
+
+    def post(self, path, body):
+        with contextlib.closing(http.client.HTTPConnection(self.origin.split("//")[1], timeout=30)) as client:
+            client.request("POST", "/api/v1/" + path, body=json.dumps(body), headers=self.headers)
+            response = client.getresponse()
+            assert response.status == 200, (path, response.status)
+            return json.loads(response.read())
+
+    def command(self, op, **args):
+        result = self.post("commands", dict(op=op, **args))
+        assert result.get("ok"), (op, result.get("error"))
+        return result
+
+    def pick(self):
+        for _ in range(200):
+            result = self.post("commands", {"op": "pick_project"})
+            if result.get("ok"):
+                project = result["project"]
+                if project["pendingTrust"]:
+                    self.command("confirm_project_trust", projectId=project["id"])
+                return project
+            time.sleep(.05)
+        raise AssertionError("no pending project")
+
+
+class Terminal:
+    def __init__(self, owner, project, mode):
+        self.owner, self.cursor, self.raw = owner, 0, bytearray()
+        self.exited = False
+        self.id = owner.command("terminal_open", projectId=project["id"], backend="codex",
+                                source="bundled", mode=mode, authorized=True, cols=130, rows=40,
+                                **({"codexMode": "manual"} if mode == "api" else
+                                   {"codexMode": "full_access", "fullAccessConfirmed": True}))["sessionId"]
+
+    def send(self, data):
+        self.owner.command("terminal_write", sessionId=self.id,
+                           data=base64.b64encode(data).decode())
+
+    def wait(self, pattern=None, seconds=35):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not self.exited:
+            reply = self.owner.command("terminal_read", sessionId=self.id, cursor=self.cursor)
+            data = base64.b64decode(reply["data"], validate=True)
+            assert not reply["truncated"] and reply["nextCursor"] == self.cursor + len(data)
+            self.cursor = reply["nextCursor"]
+            self.exited = reply["exited"]
+            queries = self.raw.count(b"\x1b[6n")
+            self.raw.extend(data)
+            assert len(self.raw) < 2**22 and FAKE_KEY.encode() not in self.raw
+            if not self.exited and self.raw.count(b"\x1b[6n") > queries:
+                self.send(b"\x1b[1;1R")
+            text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", self.raw).decode(errors="replace")
+            if pattern is not None and pattern in text:
+                return text
+            time.sleep(.04)
+        if pattern is None and self.exited:
+            return
+        raise AssertionError(f"expected {pattern or 'exit'}, exited={self.exited}, received {self.cursor} bytes")
+
+    def field(self, label, value):
+        self.wait(label)
+        self.send(value.encode() + b"\r")
+
+    def close(self):
+        self.owner.command("terminal_close", sessionId=self.id)
+        assert not self.owner.post("commands", {"op": "terminal_read", "sessionId": self.id, "cursor": 0})["ok"]
+
+
+def run(root, tmp, upstream):
+    config, first, second = tmp / "config", tmp / "甲 folder", tmp / "乙 folder"
+    for directory in (config, first, second):
+        directory.mkdir()
+    upstream.project = first
+    daily = config / "config.toml"
+    daily.write_text(f'''model_provider = "offline"
+model = "{MODEL}"
+check_for_update_on_startup = false
+cli_auth_credentials_store = "ephemeral"
+[model_providers.offline]
+name = "Offline fixture"
+base_url = "http://127.0.0.1:{upstream.server_port}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+[features]
+hooks = false
+plugins = false
+shell_snapshot = false
+api_key_model_discovery = false
+''', encoding="utf-8")
+    env = {"HOME": str(tmp), "CODEX_HOME": str(config), "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
+    (tmp / "temp").mkdir()
+    env["TMPDIR"] = str(tmp / "temp")
+    if os.name == "nt":
+        env.update({k: os.environ[k] for k in ("SystemRoot", "SystemDrive", "WINDIR", "ProgramFiles",
+                    "ProgramData", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP", "PATH")})
+    args = ("--data-dir", tmp / "private")
+    with process(root, "thousandponds-executor", env, *args, "--project", first, "--project", second) as executor:
+        deadline = time.monotonic() + 15
+        while not (tmp / "private" / "executor-v1.endpoint").exists():
+            assert executor.poll() is None and time.monotonic() < deadline
+            time.sleep(.05)
+        with process(root, "thousandponds-web", env, *args) as web:
+            owner = Owner(web)
+            project = owner.pick()
+            assert len(project["paths"]) == 2
+            assert project["directoryAccess"] == [
+                dict(path=path, enter=True, list=True, create=True) for path in project["paths"]
+            ]
+            login = Terminal(owner, project, "login")
+            text = login.wait("其他输入取消")
+            assert "甲 folder" in text and "乙 folder" in text and "Full Access" in text
+            login.send(b"yes\r")
+            text = login.wait("Ask Codex")
+            assert VERSION in text
+            login.wait(MODEL)
+            owner.command("terminal_resize", sessionId=login.id, cols=125, rows=35)
+            # A second session must not reuse the login profile. Its isolated
+            # API endpoint is deliberately unroutable. Do not submit any prompt.
+            executor.stdin.write(f"project {second}\n".encode())
+            executor.stdin.flush()
+            api = Terminal(owner, owner.pick(), "api")
+            api.field("推理 URL", "https://ponds.invalid/v1/responses")
+            api.field("准确的模型 ID", "fixture-api")
+            api.field("其他输入取消", "yes")
+            api.field("隐藏输入", FAKE_KEY)
+            api.wait("Ask Codex")
+            api.wait("fixture-api")
+            assert not upstream.calls
+            api.close()
+            for prompt, answer in zip(PROMPTS, REPLIES):
+                time.sleep(.65)
+                login.send(b"\x1b[200~" + prompt.encode() + b"\x1b[201~")
+                time.sleep(.4)
+                login.send(b"\r")
+                login.wait(answer)
+            assert upstream.calls == [0, 1]
+            time.sleep(.5)
+            login.send(b"/quit")
+            time.sleep(.35)
+            login.send(b"\r")
+            login.wait()
+            login.close()
+            assert FAKE_KEY not in daily.read_text(encoding="utf-8")
+            assert not (config / "auth.json").exists()
+            assert (first / FILE).is_file()
+            assert (first / FILE).read_text() == CONTENTS[1]
+            assert not (second / FILE).exists()
+            assert not owner.command("snapshot")["snapshot"]["tasks"]
+            print("Web + executor + Codex", VERSION, "verified two PTYs, isolated API, resize, two turns, cwd, file creation, edit, readback, close")
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("distribution", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as folder, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
+        server.calls = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            run(args.distribution.resolve(strict=True), Path(folder).resolve(), server)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    main()

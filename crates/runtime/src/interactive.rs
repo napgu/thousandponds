@@ -1,5 +1,5 @@
-//! A person at a foreground terminal operates the original CLI. No task, transcript,
-//! customer credentials, shell command or file selection crosses the desktop IPC.
+//! A person operates the original CLI at a foreground terminal or owner PTY.
+//! Terminal bytes are never entered into the assistant queue or task history.
 use crate::{cli, project::directory};
 use std::{
     env,
@@ -9,13 +9,16 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use thousandponds_core::Backend;
+use thousandponds_core::{Backend, CodexMode};
 use zeroize::Zeroizing;
 
 mod claude;
 mod codex;
 mod guard;
 mod opencode;
+mod pty;
+pub(crate) use pty::Terminals;
+pub(crate) use pty::terminal_allowed;
 #[cfg(unix)]
 mod terminal;
 #[cfg(windows)]
@@ -37,6 +40,8 @@ mod tests;
 /// The GUI binds its confirmed target across the terminal handoff. This
 /// value never grants trust and is cleared before starting a vendor CLI.
 pub const PROJECT_IDENTITY: &str = "THOUSANDPONDS_PROJECT_IDENTITY";
+pub const BUNDLED_CODEX: &str = "THOUSANDPONDS_BUNDLED_CODEX";
+const PTY_SETTINGS: &str = "THOUSANDPONDS_PTY_SETTINGS";
 const CHANGED: &str = "项目目录已变化，请重新选择。";
 const BAD_REQUEST: &str = "请明确选择交互工具、连接方式与工作目录。";
 const BAD_PROFILE: &str = "无法建立本次私有配置，已停止。";
@@ -54,7 +59,16 @@ enum Mode {
     Api,
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    additional: Vec<(PathBuf, String)>,
+    preset: Option<CodexMode>,
+}
+
 struct Launch {
+    bundled: bool,
+    settings: Settings,
     backend: Backend,
     mode: Mode,
     executable: PathBuf,
@@ -94,11 +108,35 @@ fn selection(backend: &str, mode: &str) -> Result<(Backend, Mode), String> {
     Ok((backend, mode))
 }
 
+#[cfg(all(windows, test))]
 fn prepare(backend: &str, mode: &str, dir: &Path) -> Result<Launch, String> {
+    prepare_with(backend, mode, dir, None, Settings::default())
+}
+
+fn prepare_with(
+    backend: &str,
+    mode: &str,
+    dir: &Path,
+    bundled: Option<&Path>,
+    settings: Settings,
+) -> Result<Launch, String> {
     let (backend, mode) = selection(backend, mode)?;
     let (dir, identity) = directory(dir)?;
-    let executable = cli::verified_native(backend).map_err(|e| e.to_string())?;
+    crate::project::check_cwd(&dir)?;
+    if backend != Backend::Codex
+        && (!settings.additional.is_empty() || settings.preset.is_some() || bundled.is_some())
+    {
+        return Err("仅 Codex 支持额外工作目录、内置来源及 Codex 权限设置。".into());
+    }
+    let executable = if let Some(binary) = bundled {
+        cli::verify_bundled(binary).map_err(|e| e.to_string())?;
+        binary.to_owned()
+    } else {
+        cli::verified_native(backend).map_err(|e| e.to_string())?
+    };
     Ok(Launch {
+        bundled: bundled.is_some(),
+        settings,
         backend,
         mode,
         dir,
@@ -109,7 +147,17 @@ fn prepare(backend: &str, mode: &str, dir: &Path) -> Result<Launch, String> {
 
 /// Cheap state is never treated as authority. The terminal process checks again.
 pub fn check(backend: &str, mode: &str, dir: &Path, identity: &str) -> Result<(), String> {
-    prepare(backend, mode, dir)?.check_target(dir, identity)
+    check_with_bundle(backend, mode, dir, identity, None)
+}
+
+pub fn check_with_bundle(
+    backend: &str,
+    mode: &str,
+    dir: &Path,
+    identity: &str,
+    bundled: Option<&Path>,
+) -> Result<(), String> {
+    prepare_with(backend, mode, dir, bundled, Settings::default())?.check_target(dir, identity)
 }
 
 pub(crate) fn agent_command(binary: &Path, root: &Path) -> Result<Command, String> {
@@ -235,6 +283,12 @@ impl Launch {
         if self.dir != expected || self.identity != identity {
             return Err(CHANGED.into());
         }
+        crate::project::check_cwd(&self.dir)?;
+        for (additional, id) in &self.settings.additional {
+            if directory(additional)? != (additional.clone(), id.clone()) {
+                return Err(CHANGED.into());
+            }
+        }
         Ok(())
     }
 
@@ -255,7 +309,7 @@ impl Launch {
             }
         })?;
         match self.backend {
-            Backend::Codex => codex::configure(&mut cmd, &self.dir, api)?,
+            Backend::Codex => codex::configure(&mut cmd, &self.dir, api, &self.settings)?,
             Backend::Claude => claude::configure(&mut cmd, &self.dir, api)?,
             Backend::Opencode => opencode::configure(&mut cmd, &self.dir, api)?,
             Backend::Responses => return Err(BAD_REQUEST.into()),
@@ -275,11 +329,21 @@ impl Launch {
             token: &guard.token,
         });
         let cmd = self.command(api.as_ref())?;
-        #[cfg(unix)]
-        cli::verify_native(&self.executable, self.backend).map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        let _verified_files =
-            cli::verify_native(&self.executable, self.backend).map_err(|e| e.to_string())?;
+        // On Windows retain the read-only executable and companion handles
+        // until the foreground process and its descendants have exited.
+        let _verified_files = if self.bundled {
+            cli::verify_bundled(&self.executable).map_err(|e| e.to_string())?
+        } else {
+            #[cfg(windows)]
+            {
+                cli::verify_native(&self.executable, self.backend).map_err(|e| e.to_string())?
+            }
+            #[cfg(unix)]
+            {
+                cli::verify_native(&self.executable, self.backend).map_err(|e| e.to_string())?;
+                Vec::new()
+            }
+        };
         let (target, identity) = directory(&self.dir)?;
         self.check_target(&target, &identity)?;
         tty.run(
@@ -299,6 +363,22 @@ impl Launch {
         eprintln!(
             "仅限本人获授权的可信项目。原版工具可能读取其他文件、运行项目配置、向服务方发送代码并产生多次费用。请在原版界面逐项核对权限。"
         );
+        if self.backend == Backend::Codex {
+            eprintln!("Codex 来源  {}", if self.bundled { "内置" } else { "本机" });
+            for (path, _) in &self.settings.additional {
+                eprintln!("附加工作目录  {}", display_directory(path));
+            }
+            eprintln!(
+                "本次初始权限  {}",
+                match self.settings.preset.unwrap_or(CodexMode::AutoReview) {
+                    CodexMode::AutoReview => "工作区读写，自动审核",
+                    CodexMode::Manual => "工作区读写，由本人审批额外权限",
+                    CodexMode::FullAccess =>
+                        "Full Access，取消 Codex 文件和网络沙箱及操作审批，仍受系统权限约束",
+                    CodexMode::Legacy => return Err(BAD_REQUEST.into()),
+                }
+            );
+        }
         if self.mode == Mode::Login {
             eprintln!(
                 "保留登录态 · 不注入 API 凭据。请在原版 CLI 检查实际账号与计费方式，已有配置和插件可能生效。"
@@ -350,8 +430,9 @@ impl Launch {
 /// Entry point for the terminal child, before Tauri, single-instance, database or worker setup.
 /// Only non-secret tool/mode/path arguments are accepted. Never accept piped confirmations.
 pub fn terminal_main(args: Vec<OsString>) -> i32 {
+    let pty = env::var_os(PTY_SETTINGS);
     #[cfg(windows)]
-    if terminal::allocate_console().is_err() {
+    if pty.is_none() && terminal::allocate_console().is_err() {
         return 2;
     }
     if !std::io::stdin().is_terminal()
@@ -368,10 +449,19 @@ pub fn terminal_main(args: Vec<OsString>) -> i32 {
         let [backend, mode, dir] = args.as_slice() else {
             return Err(BAD_REQUEST.into());
         };
-        let launch = prepare(
+        let settings = match pty {
+            Some(data) => {
+                serde_json::from_str(data.to_str().ok_or(BAD_REQUEST)?).map_err(|_| BAD_REQUEST)?
+            }
+            None => Settings::default(),
+        };
+        let bundled = env::var_os(BUNDLED_CODEX).map(PathBuf::from);
+        let launch = prepare_with(
             backend.to_str().ok_or(BAD_REQUEST)?,
             mode.to_str().ok_or(BAD_REQUEST)?,
             Path::new(dir),
+            bundled.as_deref(),
+            settings,
         )?;
         // A direct --native-tui launch still requires foreground consent and
         // cannot create or modify a stored trust entry.

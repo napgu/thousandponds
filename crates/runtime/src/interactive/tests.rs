@@ -22,6 +22,8 @@ fn interactive_targets_accept_roots_links_and_shared_directories() {
     symlink(&dir, &alias).unwrap();
     assert_eq!(directory(&alias).unwrap(), (path.clone(), identity.clone()));
     let launch = Launch {
+        bundled: false,
+        settings: Settings::default(),
         backend: Backend::Codex,
         mode: Mode::Login,
         executable: env::current_exe().unwrap(),
@@ -151,6 +153,8 @@ fn no_mode_downgrade_and_no_unverified_program() {
     let home = tempfile::tempdir().unwrap();
     let (dir, identity) = directory(home.path()).unwrap();
     let mut launch = Launch {
+        bundled: false,
+        settings: Settings::default(),
         backend: Backend::Codex,
         mode: Mode::Api,
         executable: env::current_exe().unwrap(),

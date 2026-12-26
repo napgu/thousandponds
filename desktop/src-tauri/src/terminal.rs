@@ -139,7 +139,12 @@ pub(super) fn open<R: Runtime>(
             .buttons(MessageDialogButtons::OkCancelCustom("信任目录".into(), "取消".into()))
             .blocking_show()
     })?;
-    interactive::check(&backend, &mode, &dir, &identity)?;
+    let bundled = if backend == "codex" {
+        host.codex_terminal_bundle()?
+    } else {
+        None
+    };
+    interactive::check_with_bundle(&backend, &mode, &dir, &identity, bundled.as_deref())?;
     let exe = env::current_exe().map_err(|_| FAILED)?;
     #[cfg(unix)]
     let mut command = launch(
@@ -152,6 +157,9 @@ pub(super) fn open<R: Runtime>(
     )?;
     #[cfg(windows)]
     let mut command = windows_helper(&exe, &backend, &mode, &dir)?;
+    if let Some(path) = bundled {
+        command.env(interactive::BUNDLED_CODEX, path);
+    }
     let mut child = command
         .env(interactive::PROJECT_IDENTITY, identity)
         .spawn()
@@ -231,6 +239,16 @@ const XTERM: Terminal = Terminal {
     ],
 };
 
+// Debian 13 Xfce Terminal 1.1.4-1 amd64. --execute consumes the remaining
+// argv verbatim. Do not reuse a D-Bus server with another environment.
+#[cfg(target_os = "linux")]
+const XFCE: Terminal = Terminal {
+    path: "/usr/bin/xfce4-terminal",
+    size: 301_432,
+    sha256: "752c95cbd8ac8f6d85ab96b102ba2c1212b626dfd3d3c70a89e901b0a5d03143",
+    args: &["--disable-server", "--execute"],
+};
+
 // WezTerm 20240203-110809-5046fc22, official universal app. No user Lua or existing mux.
 #[cfg(unix)]
 const WEZTERM: Terminal = Terminal {
@@ -285,13 +303,44 @@ fn matches_digest(path: &Path, pin: &Terminal) -> std::io::Result<bool> {
         == pin.sha256)
 }
 
+#[cfg(target_os = "linux")]
+fn system_terminal(terminal: &Terminal) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let path = Path::new(terminal.path);
+    // Distribution security updates change the ELF digest. Only fixed native
+    // system paths, owned by root all the way up, with no symlinks, set-id
+    // bits or group/other writes. No alternatives or PATH wrappers.
+    if executable(path)
+        && path.ancestors().all(|p| {
+            fs::symlink_metadata(p)
+                .is_ok_and(|m| !m.is_symlink() && m.uid() == 0 && m.mode() & 0o022 == 0)
+        })
+    {
+        let mut magic = [0u8; 4];
+        if File::open(path)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .is_ok()
+            && magic == *b"\x7fELF"
+        {
+            return true;
+        }
+    }
+    matches_digest(path, terminal).unwrap_or(false)
+}
+
 #[cfg(unix)]
 fn verified_terminal() -> Result<&'static Terminal, &'static str> {
+    #[cfg(target_os = "linux")]
+    if env::consts::OS == "linux" {
+        return [&XTERM, &XFCE]
+            .into_iter()
+            .find(|terminal| {
+                (terminal.path != XTERM.path || env::var_os("DISPLAY").is_some())
+                    && system_terminal(terminal)
+            })
+            .ok_or("请安装系统提供的 xterm 或 xfce4-terminal，或使用千潭阁网页中的交互终端。");
+    }
     let (terminal, message) = match (env::consts::OS, env::consts::ARCH) {
-        ("linux", "x86_64") => (
-            &XTERM,
-            "请安装受支持的 Debian 13 xterm 398-1 (amd64) 原版程序。",
-        ),
         ("macos", "x86_64" | "aarch64") => (
             &WEZTERM,
             "请将官方 WezTerm 20240203-110809-5046fc22 安装到“应用程序”文件夹。",
@@ -401,7 +450,20 @@ fn launch(
             cmd.env(name, value);
         }
     }
-    if terminal.path == XTERM.path {
+    #[cfg(target_os = "linux")]
+    if terminal.path == XFCE.path && get("DISPLAY").is_none() {
+        let wayland = get("WAYLAND_DISPLAY")
+            .filter(|v| {
+                v.to_str().is_some_and(|s| {
+                    s.strip_prefix("wayland-")
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+            })
+            .ok_or("请使用本机 Wayland 或 X11 图形会话。")?;
+        cmd.env("WAYLAND_DISPLAY", wayland);
+        return Ok(cmd);
+    }
+    if terminal.path != WEZTERM.path {
         let display = get("DISPLAY")
             .and_then(|s| s.into_string().ok())
             .ok_or(FAILED)?;

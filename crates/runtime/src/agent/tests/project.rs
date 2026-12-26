@@ -447,7 +447,7 @@ fn nested_leaf_respects_local_source() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires a verified local Codex 0.178.0 installation in a disposable Windows user"]
+#[ignore = "requires a verified local Codex 0.180.0 installation in a disposable Windows user"]
 fn nested_leaf_respects_local_source() {
     verify_tree("local");
 }

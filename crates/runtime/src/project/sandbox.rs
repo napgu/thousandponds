@@ -17,6 +17,8 @@ use std::{
 
 const UNAVAILABLE: &str = if cfg!(windows) {
     "Codex 沙箱预检或启动失败。请确认 Windows 11 支持 MXC 且策略允许使用。"
+} else if cfg!(target_os = "linux") {
+    "Codex 沙箱预检或启动失败。请检查系统 bubblewrap (bwrap) 和用户命名空间策略。工作目录信任不会解除系统限制。"
 } else {
     "Codex 沙箱预检或启动失败，请检查系统沙箱支持。"
 };
@@ -329,6 +331,17 @@ pub(super) fn run(
     prepare(&mut probe, binary, profile.path(), None)?;
     // Both local and bundled paths already passed their source-specific
     // checks. Re-verify the exact executable after the approval wait.
+    // A Windows npm/standalone installation keeps helpers in codex-resources,
+    // while the bundled executable requires verified siblings.
+    #[cfg(windows)]
+    let _pin = match job.attempt.source {
+        thousandponds_core::CodexSource::Local => {
+            cli::verify_native(binary, thousandponds_core::Backend::Codex)
+        }
+        thousandponds_core::CodexSource::Bundled => cli::verify_bundled(binary),
+    }
+    .map_err(|_| unavailable())?;
+    #[cfg(unix)]
     let _pin = cli::verify_bundled(binary).map_err(|_| unavailable())?;
     let mut check = {
         let _lock = job.projects.edits.lock().map_err(|_| unavailable())?;

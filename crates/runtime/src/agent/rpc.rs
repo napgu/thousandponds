@@ -1,4 +1,4 @@
-//! Narrow stdio client for the reviewed Codex 0.178.0 app-server protocol.
+//! Narrow stdio client for the reviewed Codex 0.180.0 app-server protocol.
 use super::permissions::{Permissions, incompatible};
 use super::{Job, Result, TurnError, invalid, native, stopped};
 use crate::responses::{dynamic_tools, instructions};
@@ -227,10 +227,9 @@ impl Session {
             )
             .await
             .map_err(|_| incompatible())?;
-        if !hello["userAgent"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("thousandponds/0.178.0 "))
-        {
+        if !hello["userAgent"].as_str().is_some_and(|s| {
+            s.starts_with(&format!("thousandponds/{} ", crate::cli::codex_version()))
+        }) {
             return Err(incompatible());
         }
         self.send(json!({"method":"initialized","params":{}}))
@@ -249,6 +248,11 @@ impl Session {
             .await
             .map_err(|_| incompatible())?;
         permissions.verify(&thread)?;
+        // The launcher handshake and actual thread must agree. Validate both
+        // before injecting prior conversation or initiating any provider call.
+        if thread["thread"]["cliVersion"] != crate::cli::codex_version() {
+            return Err(incompatible());
+        }
         if thread["thread"]["ephemeral"] != true
             || thread["model"] != service.model
             || thread["modelProvider"] != "ponds"
@@ -278,6 +282,7 @@ impl Session {
             #[cfg(test)]
             super::tests::assert_thread(job, &thread);
         }
+        job.attempt.negotiated(permissions.root_count());
         job.check()?;
         let prompt = if let Some(history) = history {
             let (items, prompt) = native::replay(history)?;

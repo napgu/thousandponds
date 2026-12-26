@@ -208,9 +208,10 @@ fn provider(job: &Job<'_>, target: Destination, requests: mpsc::Receiver<Request
 fn start(binary: &Path, job: &Job<'_>, target: Destination) -> Result<Option<String>> {
     job.check()?;
     let local_error = |_| {
-        TurnError::Failed(
-            "本机 Codex 0.178.0 未安装或校验失败，请检查安装或在全局设置中选择内置版本".into(),
-        )
+        TurnError::Failed(format!(
+            "本机 Codex {} 未安装或校验失败，请检查安装或在全局设置中选择内置版本",
+            cli::codex_version()
+        ))
     };
     let (binary, _pinned) = match job.attempt.source {
         CodexSource::Bundled => (
@@ -290,7 +291,7 @@ async fn launch(
     relay: Option<relay::Relay>,
 ) -> Result<Option<String>> {
     let model = &job.bound.service.model;
-    cmd.args(["app-server", "--stdio", "--strict-config"])
+    cmd.args(["--no-daemon", "app-server", "--stdio", "--strict-config"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

@@ -40,6 +40,9 @@ struct Record {
     ended_at: Option<u64>,
     pid: Option<u32>,
     exit_code: Option<i32>,
+    // Report negotiated facts only, never a provider token or absolute path.
+    cli_version: Option<&'static str>,
+    project_root_count: Option<usize>,
     reason: Option<&'static str>,
 }
 
@@ -74,6 +77,8 @@ impl Processes {
             ended_at: None,
             pid: None,
             exit_code: None,
+            cli_version: None,
+            project_root_count: None,
             reason: None,
         });
         Attempt {
@@ -108,6 +113,13 @@ impl Attempt<'_> {
             r.pid = pid;
             r.started_at = now();
             r.status = Status::Running;
+        });
+    }
+
+    pub fn negotiated(&self, roots: usize) {
+        self.update(|r| {
+            r.cli_version = Some(crate::cli::codex_version());
+            r.project_root_count = Some(roots);
         });
     }
 

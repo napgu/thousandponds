@@ -7,7 +7,9 @@ use tokio::process::Command;
 // Only these native distributions have a reviewed command/response contract.
 pub(super) fn version(backend: Backend) -> &'static str {
     match backend {
-        Backend::Codex => super::pins::version(),
+        // Preserve the frozen macOS release rules read by the existing preflight.
+        Backend::Codex if !cfg!(target_os = "macos") => super::pins::version(),
+        Backend::Codex => "0.178.0",
         Backend::Claude => "2.1.351",
         Backend::Opencode => "2.6.1",
         Backend::Responses => "",
@@ -17,7 +19,13 @@ pub(super) fn version(backend: Backend) -> &'static str {
 fn checksum(backend: Backend) -> Result<&'static str> {
     use Backend::*;
     Ok(match (env::consts::OS, env::consts::ARCH, backend) {
-        (_, _, Codex) => &super::pins::native().ok_or(CliError::Version)?.sha256,
+        ("macos", "aarch64", Codex) => {
+            "0c74a23811249746933bfb63fa345d14486cd88f199701b600ea503466e27532"
+        }
+        ("macos", "x86_64", Codex) => {
+            "d5bad4527864a89b5052b9e688d3ef58c0e06ac0e5f67059446a3836cd5fba7b"
+        }
+        ("linux", "x86_64", Codex) => &super::pins::native().ok_or(CliError::Version)?.sha256,
         ("linux", "x86_64", Claude) => {
             "cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850"
         }

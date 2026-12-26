@@ -59,3 +59,15 @@ type Output = {ok: true, data: string, nextCursor: number, exited: boolean, trun
 `snapshot.codexVersion` 为受支持的版本号。每条 `codexProcesses` 记录的 `cliVersion` 和 `projectRootCount` 初始为 null，实际线程的版本、工作目录、全部授权目录和审批策略一致后才写入。没有附加项目时项目数为 0。执行端在私有目录启动无守护进程的 app-server，线程以第一项为 cwd。只将其余目录作为附加可写目录校验，拒绝丢失、调序和越权。不会把项目的 Codex 配置、AGENTS.md 或个人账号导入助手。用户原版登录终端则遵循原 CLI 自身配置。
 
 助手的项目读写由宿主工具逐次核对目录身份、授权、文件类型和访问模式。技术询问和项目审批不会把原版用户终端的输入权交给模型。允许的构建或测试在临时副本中执行，需要独立的系统沙箱预检。预检失败不会改成宿主机裸跑。用户需要在原目录直接运行其他命令时，可启动本人终端。
+
+## 浏览器整合验收
+
+合入支持网页终端的界面后，先构建前端，再构建两个本机程序，保证可执行文件旁有完整的 `codex-agent`。安装 `desktop/package-lock.json` 锁定的依赖，将 `CHROMIUM_PATH` 设为测试用的 Chromium 或 Chrome。使用可启动原生沙箱的普通用户，在仓库根目录执行以下命令。
+
+```sh
+python3 -IB scripts/test_native_pty.py target/debug --browser
+```
+
+该项通过本机执行端的 `--project` 提供两个临时非 Git 目录。Playwright 从网页领取选择、确认信任、核对自动审核和两条路径、输入确认、完成两轮交互并关闭终端。模拟上游分别检查进程工作目录、真实工具回传、磁盘内容和上下文。该用例不覆盖系统目录对话框、真实账号登录或真实计费。
+
+[原生 Codex 的 Git 元数据收集](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/turn_metadata.rs#L689-L708)独立于环境提示词。实际测试中，即使关闭环境提示词和分析，工作区的绝对路径仍可能随 Responses 客户端元数据发出。当前助手禁用了原生 shell，仅给 app-server 进程提供空的私有程序搜索目录和隔离的 Git 环境。回归检查模拟供应商收到的请求体，确保不含测试目录名、Git 远端或 HEAD。独立运行的构建沙箱及本人操作的原版终端仍使用各自的环境。

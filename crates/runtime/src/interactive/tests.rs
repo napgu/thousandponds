@@ -21,7 +21,7 @@ fn interactive_targets_accept_roots_links_and_shared_directories() {
     let alias = base.path().join("alias");
     symlink(&dir, &alias).unwrap();
     assert_eq!(directory(&alias).unwrap(), (path.clone(), identity.clone()));
-    let launch = Launch {
+    let mut launch = Launch {
         bundled: false,
         settings: Settings::default(),
         backend: Backend::Codex,
@@ -32,6 +32,25 @@ fn interactive_targets_accept_roots_links_and_shared_directories() {
     };
     launch.check_target(&path, &identity).unwrap();
     assert!(launch.check_target(&alias, &identity).is_err());
+    let second = base.path().join("第二个 项目");
+    fs::create_dir(&second).unwrap();
+    launch.settings.additional.push(directory(&second).unwrap());
+    launch.check_target(&path, &identity).unwrap();
+    fs::set_permissions(&second, fs::Permissions::from_mode(0o400)).unwrap();
+    if !std::fs::metadata(second.join(".")).is_ok_and(|meta| meta.is_dir()) {
+        assert!(
+            launch
+                .check_target(&path, &identity)
+                .unwrap_err()
+                .contains("操作系统")
+        );
+    }
+    fs::set_permissions(&second, fs::Permissions::from_mode(0o700)).unwrap();
+    launch.check_target(&path, &identity).unwrap();
+    fs::rename(&second, base.path().join("retired")).unwrap();
+    fs::create_dir(&second).unwrap();
+    assert_eq!(launch.check_target(&path, &identity).unwrap_err(), CHANGED);
+    launch.settings.additional.clear();
     fs::rename(&dir, base.path().join("old")).unwrap();
     fs::create_dir(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();

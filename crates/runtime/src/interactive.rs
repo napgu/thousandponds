@@ -288,6 +288,7 @@ impl Launch {
             if directory(additional)? != (additional.clone(), id.clone()) {
                 return Err(CHANGED.into());
             }
+            crate::project::check_cwd(additional)?;
         }
         Ok(())
     }

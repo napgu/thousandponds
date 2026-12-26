@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -68,7 +69,10 @@ class Upstream(http.server.BaseHTTPRequestHandler):
                 if os.name == "nt":
                     # Verify cwd by reading a random file found only in the first
                     # root. Keep PowerShell source ASCII even with a Unicode cwd.
-                    command = (f"if ((Get-Content -Raw -LiteralPath {MARKER}) -cne '{SEED}') {{ exit 2 }}; "
+                    command = ("$ErrorActionPreference = 'Stop'; "
+                               "'provider=' + (Split-Path -Leaf (Get-Location).Path); "
+                               "'process=' + [IO.Path]::GetFileName([Environment]::CurrentDirectory); "
+                               f"if ((Get-Content -Raw -LiteralPath {MARKER}) -cne '{SEED}') {{ exit 2 }}; "
                                f"Set-Content -LiteralPath {FILE} -Value {value} -NoNewline -Encoding Ascii; "
                                f"Get-Content -LiteralPath {FILE}")
                 else:
@@ -340,6 +344,26 @@ def run(root, tmp, upstream, preset, browser):
             print("Web + executor + Codex", VERSION, preset, "verified two PTYs, isolated API, resize, two turns, cwd, file creation, edit, readback, close")
 
 
+@contextlib.contextmanager
+def disposable_home():
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="ponds-pty-") as folder:
+            yield Path(folder).resolve()
+        return
+    # Use the same inherited ACL as an ordinary user-created project. Python
+    # 3.13's mkdtemp requests mode 0700 (SYSTEM, Administrators, OWNER RIGHTS).
+    # On an elevated runner the owner can itself be Administrators, whose SID
+    # is disabled in the original CLI's restricted process. Do not grant any
+    # extra rights or change the permissions of an existing directory.
+    # Codex also refuses to place its helper aliases below the OS Temp path.
+    root = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True) / ("ponds-pty-" + secrets.token_hex(10))
+    root.mkdir()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root)
+
+
 def main():
     if not __debug__:
         raise SystemExit("assertions required")
@@ -350,16 +374,13 @@ def main():
     args = parser.parse_args()
     if args.browser and args.preset != "auto_review":
         parser.error("--browser tests the default automatic review preset only")
-    # Windows login mode uses the OS-known Temp path. Codex refuses to
-    # create helper aliases anywhere below that path, including CODEX_HOME.
-    base = os.environ["LOCALAPPDATA"] if os.name == "nt" else None
-    with tempfile.TemporaryDirectory(dir=base, prefix="ponds-pty-") as folder, \
+    with disposable_home() as folder, \
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
         server.calls = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            run(args.distribution.resolve(strict=True), Path(folder).resolve(), server, args.preset, args.browser)
+            run(args.distribution.resolve(strict=True), folder, server, args.preset, args.browser)
         finally:
             server.shutdown()
             thread.join()

@@ -45,9 +45,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 acl
           qemu-system-x86_64 --version
-          if test -w /dev/kvm; then echo 'KVM device writable'; else echo 'No writable KVM device'; fi
+          if test -c /dev/kvm; then
+            # Grant only this disposable runner account, never all users.
+            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+            test -r /dev/kvm && test -w /dev/kvm
+          else
+            echo "::notice::This runner has no KVM device."
+          fi
       - name: Verify and extract QEMU without running an installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -81,6 +87,21 @@ jobs:
       - run: cargo build --locked -p thousandponds-local --example web_fixture --bins
       - name: Test real guest transport and persistence under TCG
         run: cargo test --locked -p thousandponds-runtime --lib environment::machine::tests::real_guest_persists_across_clean_restart -- --ignored --exact --nocapture
+      - name: Probe KVM or WHPX and test real hardware persistence when available
+        id: hardware
+        shell: pwsh
+        run: |
+          $result = cargo test --locked -p thousandponds-runtime --lib environment::machine::tests::real_hardware_guest_when_available -- --ignored --exact --nocapture
+          $status = $LASTEXITCODE
+          $result | Write-Output
+          if ($status) { throw 'Hardware guest smoke failed' }
+          if ($result -contains 'POND_HARDWARE_PERSISTENCE_PASSED') { "verified=yes" >> $env:GITHUB_OUTPUT }
       - name: Test real guest through owner web session under TCG
         working-directory: desktop
+        run: npx playwright test -c playwright.web.config.ts --grep QEMU --workers=1
+      - name: Repeat owner web session with hardware acceleration
+        if: steps.hardware.outputs.verified == 'yes'
+        working-directory: desktop
+        env:
+          PONDS_VM_HARDWARE: '1'
         run: npx playwright test -c playwright.web.config.ts --grep QEMU --workers=1

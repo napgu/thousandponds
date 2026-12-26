@@ -52,10 +52,32 @@ fn never_falls_back_from_an_unknown_accelerator() {
 #[test]
 #[ignore = "needs QEMU and the pinned THOUSANDPONDS_VM_IMAGE"]
 fn real_guest_persists_across_clean_restart() {
+    persistence(config());
+}
+
+#[test]
+#[ignore = "needs QEMU, the pinned image and host hardware capability"]
+fn real_hardware_guest_when_available() {
+    let (platform, hardware, hint) = boot::platform();
+    if !hardware {
+        println!("::notice::No hardware guest was run on {platform}. {hint}");
+        return;
+    }
+    let mut spec = config();
+    spec.accelerator = match platform {
+        "linux" => "kvm",
+        "windows" => "whpx",
+        _ => panic!("unknown hardware accelerator"),
+    }
+    .into();
+    persistence(spec);
+    println!("POND_HARDWARE_PERSISTENCE_PASSED");
+}
+
+fn persistence(spec: Config) {
     let parent = tempfile::tempdir().unwrap();
     let dir = parent.path().join("专属 VM,one");
     std::fs::create_dir(&dir).unwrap();
-    let spec = config();
     let start = |fresh| Machine::start(&dir, &spec, fresh, None).unwrap();
     let rpc = |vm: &Machine, frame| vm.call(frame, Duration::from_secs(30));
     let vm = start(true);

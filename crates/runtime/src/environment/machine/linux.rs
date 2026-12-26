@@ -19,14 +19,24 @@ pub(super) fn platform() -> (&'static str, bool, &'static str) {
     if unsafe { libc::geteuid() } == 0 || abi() < 3 {
         return ("linux", false, SECURITY);
     }
-    let kvm = File::options()
-        .read(true)
-        .write(true)
-        .open("/dev/kvm")
+    let kvm = File::options().read(true).write(true).open("/dev/kvm");
+    #[cfg(test)]
+    if let Err(error) = &kvm {
+        eprintln!("KVM open failed: {error}");
+    }
+    let kvm = kvm
         // KVM_GET_API_VERSION checks the otherwise unused third argument.
         // Always pass zero, including on repeat probes after a clean stop.
         .is_ok_and(|file| unsafe {
-            libc::ioctl(file.as_raw_fd(), 0xae00, 0 as libc::c_ulong) == 12
+            let version = libc::ioctl(file.as_raw_fd(), 0xae00, 0 as libc::c_ulong);
+            #[cfg(test)]
+            if version != 12 {
+                eprintln!(
+                    "Unexpected KVM API version {version}, {}",
+                    io::Error::last_os_error()
+                );
+            }
+            version == 12
         });
     ("linux", kvm, KVM)
 }

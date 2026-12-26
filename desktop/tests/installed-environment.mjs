@@ -18,8 +18,23 @@ async function prepareImage(panel) {
   console.log('PASS  Installed launcher prepared its verified guest image with explicit consent')
 }
 
-async function exerciseGuest(page, version, id) {
+async function exerciseGuest(page, version, id, accelerator, marker) {
   const dialog = page.getByRole('dialog')
+  const state = dialog.getByRole('region', { name: '环境状态' })
+  const first = accelerator === 'TCG'
+  await expect(state).toContainText('已停止')
+  await expect(state).toContainText(accelerator)
+  await expect(state.locator('code')).toHaveText(id)
+  console.log(`Checking installed ${accelerator} boot through the launcher`)
+  await button(dialog, '启动环境').click()
+  await expect(state).toContainText(/运行中|启动异常/, { timeout: first ? 320_000 : 200_000 })
+  if ((await state.innerText()).includes('启动异常')) {
+    throw Error(`Installed ${accelerator} boot failed. ${await dialog.getByRole('alert').innerText()}`)
+  }
+  await expect(state.getByRole('status')).toHaveText('运行中')
+  await expect(state.locator('code')).toHaveText(id)
+  await expect(state).toContainText(accelerator)
+  await expect(state).toContainText('QEMU PID')
   await button(dialog, '打开环境终端').click()
   await expect(dialog).toContainText(id)
   await expect(dialog.getByRole('radio', { name: 'Shell', exact: true })).toBeChecked()
@@ -29,12 +44,15 @@ async function exerciseGuest(page, version, id) {
   await open.click()
   await expect(dialog.getByRole('status').filter({ hasText: '已连接' })).toBeVisible({ timeout: 20_000 })
   const rows = dialog.locator('.xterm-rows')
-  const marker = randomUUID().slice(0, 12)
   await dialog.getByLabel('原版终端输入').focus()
-  // Neither the command echo nor the host shell can satisfy these checks.
-  await page.keyboard.insertText(`test "$PWD" = /workspace && test "$(id -u)" = 1000 && test "$(ls /sys/class/net)" = lo && printf 'guest-%s' ${marker} >probe && cat probe; codex --version`)
+  // The hardware boot never receives the original marker in its command.
+  // A fresh workspace, command echo or stale TCG output cannot satisfy readback.
+  const probe = first
+    ? `test ! -e probe && printf 'guest-%s\\n' ${marker} >probe && cat probe`
+    : `test -f probe && printf 'persisted-%s\\n' "$(cat probe)"`
+  await page.keyboard.insertText(`test "$PWD" = /workspace && test "$(id -u)" = 1000 && test "$(ls /sys/class/net)" = lo && ${probe} && codex --version`)
   await page.keyboard.press('Enter')
-  await expect(rows).toContainText('guest-' + marker, { timeout: 30_000 })
+  await expect(rows).toContainText((first ? 'guest-' : 'persisted-guest-') + marker, { timeout: 30_000 })
   await expect(rows).toContainText('codex-cli ' + version, { timeout: 120_000 })
   await button(dialog, '结束终端').click()
   await button(dialog, '确认结束').click()
@@ -42,8 +60,9 @@ async function exerciseGuest(page, version, id) {
   await button(page, '管理专属环境').click()
   await expect(dialog).toContainText(id)
   await button(dialog, '停止环境').click()
-  await expect(dialog.getByRole('region', { name: '环境状态' })).toContainText('已停止', { timeout: 45_000 })
-  console.log('PASS  Installed launcher booted TCG, wrote in the offline guest, ran pinned Linux Codex and stopped')
+  await expect(state).toContainText('已停止', { timeout: 45_000 })
+  await expect(state).not.toContainText('QEMU PID')
+  console.log(`PASS  Installed launcher booted ${accelerator}, ${first ? 'wrote the probe' : 'read the TCG probe'} in the offline guest, ran pinned Linux Codex and stopped`)
 }
 
 export async function exerciseInstalledEnvironment(page, { prepare = false, version } = {}) {
@@ -66,12 +85,19 @@ export async function exerciseInstalledEnvironment(page, { prepare = false, vers
   const dialog = page.getByRole('dialog', { name: '专属环境', exact: true })
   const prerequisites = dialog.locator('.vm-prerequisites')
   const summary = prerequisites.locator(':scope > summary')
-  await expect(summary).toContainText(windows ? 'Windows' : 'Linux')
+  const platform = windows ? 'Windows' : 'Linux'
+  const hardware = windows ? 'WHPX' : 'KVM'
+  const detected = async () => {
+    await expect(summary).toContainText(/已检测到硬件支持|请检查硬件加速/)
+    return (await summary.innerText()).includes('已检测到硬件支持')
+  }
+  await expect(summary).toContainText(platform)
   await expect(summary).toContainText(/缺少镜像|尚未准备镜像/)
   const hasQemu = (await summary.innerText()).includes('已找到 QEMU')
   if (prepare) expect(hasQemu).toBe(true)
+  const initialHardware = await detected()
   await summary.click()
-  await expect(prerequisites).toContainText(windows ? 'WHPX' : 'KVM')
+  await expect(prerequisites).toContainText(hardware)
   if (prepare) await prepareImage(prerequisites)
   await summary.click()
 
@@ -79,7 +105,7 @@ export async function exerciseInstalledEnvironment(page, { prepare = false, vers
   await expect(create).toBeDisabled()
   await expect(dialog.getByRole('combobox', { name: '镜像模板' })).toContainText('Codex')
   const backend = dialog.getByRole('combobox', { name: '虚拟化后端' })
-  await expect(backend).toContainText(windows ? 'WHPX' : 'KVM')
+  await expect(backend).toContainText(hardware)
   await backend.click()
   await page.getByRole('option', { name: /TCG/ }).click()
   await dialog.getByLabel('虚拟 CPU').fill('1')
@@ -94,13 +120,31 @@ export async function exerciseInstalledEnvironment(page, { prepare = false, vers
   await expect(state).toContainText('TCG')
   const id = await state.locator('code').innerText()
   expect(id).toMatch(/^[a-f0-9-]{36}$/)
-  await button(dialog, '启动环境').click()
   if (prepare) {
-    await expect(state).toContainText(/运行中|启动异常/, { timeout: 320_000 })
-    await expect(state).toContainText('运行中')
-    await expect(state).toContainText('QEMU PID')
-    await exerciseGuest(page, version, id)
+    const marker = randomUUID().slice(0, 12)
+    await exerciseGuest(page, version, id, 'TCG', marker)
+    if (initialHardware || await detected()) {
+      await button(dialog, '编辑环境配置').click()
+      await expect(backend).toContainText('TCG')
+      await backend.click()
+      await page.getByRole('option', { name: hardware + ' 硬件加速', exact: true }).click()
+      await expect(backend).toContainText(hardware)
+      await expect(dialog.getByRole('checkbox', { name: /仅做可信测试/ })).toHaveCount(0)
+      const save = button(dialog, '保存环境配置')
+      await expect(save).toBeDisabled()
+      await dialog.getByRole('checkbox', { name: /我同意按上述配置调整此环境/ }).check()
+      await save.click()
+      await exerciseGuest(page, version, id, hardware, marker)
+    } else {
+      await summary.click()
+      const detail = prerequisites.locator(':scope > p')
+      await expect(detail).toContainText(hardware)
+      const diagnosis = [await summary.innerText(), await detail.innerText()].join(' ').replace(/\s+/g, ' ')
+      console.log(`SKIP  ${platform} ${hardware} not exercised. ${diagnosis}`)
+      await summary.click()
+    }
   } else {
+    await button(dialog, '启动环境').click()
     await expect(state).toContainText('启动异常', { timeout: 20_000 })
     await expect(dialog.getByRole('alert')).toContainText(hasQemu ? '镜像' : 'QEMU')
     await expect(button(dialog, '打开环境终端')).toBeDisabled()

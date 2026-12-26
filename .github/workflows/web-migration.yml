@@ -167,7 +167,7 @@ jobs:
         run: |
           install -m755 target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/ThousandPonds.AppImage"
           bash scripts/test_appimage_ime.sh "$RUNNER_TEMP/ThousandPonds.AppImage"
-      - name: Use the installed AppImage and Chrome for GTK, Codex, verified image preparation and TCG
+      - name: Check AppImage with Chrome, GTK, verified guest preparation, TCG and KVM when detected
         if: matrix.package == 'appimage'
         run: python -IB scripts/test_linux_launcher.py "$RUNNER_TEMP/ThousandPonds.AppImage" --prepare-vm
       - name: Exercise the installed launcher, Chrome, directory picker, local confirmation and uninstall
@@ -186,7 +186,7 @@ jobs:
           $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.water555.thousandponds'
           Rename-Item -LiteralPath (Join-Path $root 'local-v1') -NewName 'ordinary-smoke-v1'
           ./scripts/windows_update_smoke.ps1 -ConfirmDisposable
-      - name: Check standard-user NSIS, trust after restart, missing image, verified preparation and TCG
+      - name: Check standard-user NSIS, trust after restart, missing image, verified preparation, TCG and WHPX when detected
         if: ${{ !cancelled() && matrix.package == 'nsis' && matrix.os == 'windows-2022' && steps.build_installer.outcome == 'success' }}
         shell: pwsh
         run: |

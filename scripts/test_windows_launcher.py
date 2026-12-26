@@ -29,7 +29,7 @@ def exercise(home, upstream, prepare_vm):
                    replies=fixture.REPLIES, version=fixture.VERSION, prepareVm=prepare_vm)
     scripts = ROOT / "desktop/tests"
     subprocess.run([ROOT / "node.exe", scripts / "windows-picker.mjs", "--installed"],
-                   input=json.dumps(request).encode(), check=True, timeout=1080 if prepare_vm else 255,
+                   input=json.dumps(request).encode(), check=True, timeout=1500 if prepare_vm else 255,
                    env=dict(os.environ, CODEX_HOME=str(config)))
     assert upstream.calls == [0, 1]
     assert (first / fixture.FILE).read_text() == fixture.CONTENTS[1]

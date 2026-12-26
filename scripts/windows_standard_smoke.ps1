@@ -157,7 +157,7 @@ try {
     $process = [Diagnostics.Process]::Start($start)
     $out = $process.StandardOutput.ReadToEndAsync()
     $err = $process.StandardError.ReadToEndAsync()
-    $timeout = if ($PrepareVm) { 1200000 } else { 300000 }
+    $timeout = if ($PrepareVm) { 1620000 } else { 300000 }
     if (!$process.WaitForExit($timeout)) {
         $process.Kill($true)
         throw 'Timed out during standard-user NSIS smoke test.'

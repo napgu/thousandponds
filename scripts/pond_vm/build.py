@@ -138,7 +138,7 @@ def build(cache, offline):
                         kernel = tar.extractfile(item).read()
                     elif path.endswith("/virtio_blk.ko.xz"):
                         fs.add("virtio_blk.ko", lzma.decompress(tar.extractfile(item).read()))
-                    elif (path.startswith(("usr/lib/python3.13/", "usr/lib64/"))
+                    elif (path.startswith(("usr/lib/python3.13/", "usr/lib64/", "usr/share/terminfo/"))
                           or (path.startswith("usr/lib/x86_64-linux-gnu/") and path.count("/") == 3)
                           or path in {"usr/bin/busybox", "usr/bin/python3.13", "usr/bin/bwrap",
                                       "usr/sbin/mke2fs", "etc/mke2fs.conf"}):

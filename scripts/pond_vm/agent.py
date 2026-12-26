@@ -1,20 +1,12 @@
 """Guest-only control plane. The host sends typed requests over a virtio port."""
-import base64
 import contextlib
-import http.server
 import json
 import os
 from pathlib import Path
-import queue
 import secrets
-import select
 import shutil
 import stat
-import subprocess
-import tempfile
-import termios
-import threading
-import time
+import sys
 
 ROOT = Path("/workspace")
 PORT = Path("/dev/vport0p1")
@@ -146,6 +138,184 @@ def files(req):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temp, dir_fd=fd)
         os.fsync(fd)
+
+
+IGNORED_DIRS = {"__pycache__", "node_modules", "target", "dist", "build", "venv"}
+
+
+def component(name, folder):
+    import unicodedata
+    if not isinstance(name, str):
+        raise ValueError("项目文件名须为文本")
+    key = unicodedata.normalize("NFKC", name).casefold()
+    for value in (name, key):
+        if len(value.encode()) > 255:
+            raise ValueError("项目文件名须在 255 个 UTF-8 字节以内")
+        if (not value or not value.isprintable() or value.startswith((".", " ")) or value.endswith((".", " "))
+                or any(c in value for c in '/\\:<>?"|*')):
+            raise ValueError("项目路径含无效字符、隐藏项或不安全的目录")
+    base = key.partition(".")[0].rstrip()
+    if (base in ("con", "prn", "aux", "nul", "conin$", "conout$")
+            or (len(base) == 4 and base[:3] in ("com", "lpt") and base[3] in "0123456789")
+            or (folder and key in IGNORED_DIRS)):
+        raise ValueError("项目路径含保留名或依赖、构建目录")
+    return key
+
+
+def checked_tree(files):
+    import re
+    if not isinstance(files, list) or not 1 <= len(files) <= 128:
+        raise ValueError("请选择包含 1 至 128 个文本文件的项目")
+    total = 0
+    seen = {}
+    for item in files:
+        if not isinstance(item, dict) or set(item) != {"path", "content"}:
+            raise ValueError("项目文件记录无效")
+        path, content = item["path"], item["content"]
+        if not isinstance(path, str) or len(path.encode()) > 512 or path.count("/") >= 16:
+            raise ValueError("项目相对路径上限为 512 个 UTF-8 字节和 16 层")
+        parts = path.split("/")
+        prefix = ()
+        for i, name in enumerate(parts):
+            folder = i < len(parts) - 1
+            prefix += (component(name, folder),)
+            if prefix in seen and (not folder or seen[prefix] != (name, True)):
+                raise ValueError("项目包含重名文件或大小写、目录冲突")
+            seen[prefix] = name, folder
+        if not isinstance(content, str) or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", content):
+            raise ValueError("项目仅支持 UTF-8 文本，不可包含控制字符")
+        size = len(content.encode())
+        total += size
+        if size > MAX_TEXT or total > 512 * 1024:
+            raise ValueError("项目单个文件上限 64 KiB，合计上限 512 KiB")
+    return files
+
+
+@contextlib.contextmanager
+def subdirectory(parent, name):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != 1000 or info.st_dev != os.fstat(parent).st_dev:
+            raise ValueError("拒绝读取其他账户或其他磁盘的目录")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def import_tree(root, name, files):
+    import ctypes
+    checked_tree(files)
+    # Build entirely inside a new private directory on the workspace disk.
+    # renameat2 with RENAME_NOREPLACE also rejects a pre-existing empty target.
+    stage = ".pond-import-" + secrets.token_hex(16)
+    os.mkdir(stage, 0o700, dir_fd=root)
+    try:
+        for item in files:
+            parts = item["path"].split("/")
+            with contextlib.ExitStack() as stack:
+                parent = stack.enter_context(subdirectory(root, stage))
+                for folder in parts[:-1]:
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(folder, 0o700, dir_fd=parent)
+                    parent = stack.enter_context(subdirectory(parent, folder))
+                fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=parent)
+                with os.fdopen(fd, "wb") as out:
+                    out.write(item["content"].encode())
+                    out.flush()
+                    os.fsync(fd)
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        if libc.renameat2(root, stage.encode(), root, name.encode(), 1):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        os.fsync(root)
+    finally:
+        shutil.rmtree(stage, dir_fd=root, ignore_errors=True)
+
+
+def export_tree(root, name):
+    files = []
+    total = visited = 0
+
+    def walk(fd, prefix):
+        nonlocal total, visited
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                visited += 1
+                if visited > 4096:
+                    raise ValueError("项目目录项过多，请缩小范围")
+                if entry.name.startswith("."):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                folder = stat.S_ISDIR(info.st_mode)
+                if folder and entry.name.casefold() in IGNORED_DIRS:
+                    continue
+                component(entry.name, folder)
+                path = prefix + entry.name
+                if len(path.encode()) > 512 or path.count("/") >= 16:
+                    raise ValueError("项目相对路径过长或超过 16 层")
+                if folder:
+                    with subdirectory(fd, entry.name) as child:
+                        walk(child, path + "/")
+                elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 1000:
+                    total += info.st_size
+                    if len(files) >= 128 or total > 512 * 1024:
+                        raise ValueError("项目超过 128 个文件或 512 KiB")
+                    files.append({"path": path, "content": read_file(fd, entry.name)})
+                else:
+                    raise ValueError("拒绝导出链接、特殊文件或其他账户的文件")
+
+    with subdirectory(root, name) as folder:
+        walk(folder, "")
+    return sorted(checked_tree(files), key=lambda f: f["path"])
+
+
+def tree_worker(req):
+    if os.getuid() != 1000 or os.getgid() != 1000:
+        raise ValueError("工作区传输账户无效")
+    name = req["path"]
+    component(name, True)
+    with directory([]) as root:
+        if req["op"] == "import_tree":
+            return import_tree(root, name, req["files"])
+        if req["op"] == "export_tree":
+            return export_tree(root, name)
+        raise ValueError("未知传输请求")
+
+
+def send(port, value):
+    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    if len(payload) > MAX_FRAME:
+        raise ValueError("响应超出上限")
+    port.write(payload)
+    port.flush()
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--tree"]:
+    try:
+        send(sys.stdout.buffer, {"result": tree_worker(json.load(sys.stdin.buffer))})
+    except FileExistsError:
+        send(sys.stdout.buffer, {"error": "目标项目已存在，请更换名称"})
+    except UnicodeError:
+        send(sys.stdout.buffer, {"error": "仅支持 UTF-8 文本文件与路径"})
+    except ValueError as exc:
+        send(sys.stdout.buffer, {"error": str(exc)[:300]})
+    except OSError:
+        send(sys.stdout.buffer, {"error": "请检查项目是否存在、文件类型、访问权限和磁盘空间"})
+    sys.exit(0)
+
+
+# A one-shot file transfer does not need to load the HTTP, TLS or PTY stack.
+import base64
+import http.server
+import queue
+import select
+import subprocess
+import tempfile
+import termios
+import threading
+import time
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -356,8 +526,29 @@ class Session:
         raise OSError("无法清理客机任务组")
 
 
+def transfer(req, sessions):
+    # The serial dispatcher accepts no other command until transfer completes.
+    # Do not race another guest process that can rename workspace entries.
+    if sessions or any(Path("/sys/fs/cgroup").glob("pond-*")):
+        raise ValueError("请先结束专属环境的任务和终端，再传输项目")
+    result = subprocess.run(
+        ["/usr/bin/python3", "-ISB", "/agent.py", "--tree"],
+        input=json.dumps(req, ensure_ascii=False).encode(), stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, cwd=ROOT, env={"LANG": "C.UTF-8"},
+        user=1000, group=1000, extra_groups=[], umask=0o077, timeout=25,
+    )
+    if result.returncode:
+        raise ValueError("客机项目传输失败，请核对路径、权限和磁盘空间")
+    reply = json.loads(result.stdout)
+    if "error" in reply:
+        raise ValueError(reply["error"])
+    return reply["result"]
+
+
 def dispatch(req, sessions):
     op = req["op"]
+    if op in ("import_tree", "export_tree"):
+        return transfer(req, sessions)
     if op in ("read", "list", "put"):
         return files(req)
     if op == "run":
@@ -389,14 +580,6 @@ def dispatch(req, sessions):
     if op == "reply":
         return session.reply(req["status"], req["body"])
     raise ValueError("未知操作")
-
-
-def send(port, value):
-    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
-    if len(payload) > MAX_FRAME:
-        raise ValueError("响应超出上限")
-    port.write(payload)
-    port.flush()
 
 
 def main():

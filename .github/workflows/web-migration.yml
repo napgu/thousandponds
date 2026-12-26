@@ -1,0 +1,62 @@
+name: Web entry and local-v1 migration
+on:
+  pull_request:
+    paths:
+      - .github/workflows/web-migration.yml
+      - Cargo.*
+      - crates/**
+      - desktop/**
+      - scripts/package_local.py
+      - scripts/test_appimage_ime.sh
+      - scripts/windows_smoke.ps1
+permissions:
+  contents: read
+concurrency:
+  group: web-migration-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    if: github.repository_id == '1500988729' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: a647cf310a98737674612215fb6eff0206a48b4d
+          path: target/preview14
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Build the .14 offline profile writer in isolation
+        working-directory: target/preview14
+        run: cargo build --locked -p thousandponds-local --example web_fixture
+      - name: Build the new local package
+        run: python -IB scripts/package_local.py
+      - run: cargo build --locked -p thousandponds-local --example web_fixture
+      - name: Use Chrome to verify both packaged executables and migrate a disposable profile
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $ext = if ($IsWindows) { '.exe' } else { '' }
+          $env:CHROMIUM_PATH = if ($IsWindows) {
+            Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          } else { (Get-Command google-chrome).Source }
+          $env:PONDS_14_FIXTURE = (Resolve-Path "../target/preview14/target/debug/examples/web_fixture$ext").Path
+          $env:PONDS_WEB_BIN = (Resolve-Path "../target/local/thousandponds-web$ext").Path
+          $env:PONDS_EXECUTOR_BIN = (Resolve-Path "../target/local/thousandponds-executor$ext").Path
+          npx --no-install playwright test -c playwright.web.config.ts

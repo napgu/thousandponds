@@ -99,6 +99,29 @@ pub(crate) enum Request {
 pub(crate) struct Guest {
     machine: Machine,
     source: Option<CodexSource>,
+    workspace: Mutex<WorkspaceUsers>,
+}
+
+// In the guest, the owner's interactive Codex, shell and reviewed commands
+// share UID 1000. Do not expose a live interactive model relay to unrelated
+// processes with that same identity. Each task app-server has its own UID.
+#[derive(Default)]
+struct WorkspaceUsers {
+    owners: HashMap<Uuid, bool>,
+}
+impl WorkspaceUsers {
+    fn check(&self, kind: &str) -> Result<(), String> {
+        match kind {
+            "agent" => Ok(()),
+            "codex" if self.owners.is_empty() => Ok(()),
+            "shell" | "run" if !self.owners.values().any(|exclusive| *exclusive) => Ok(()),
+            "codex" | "shell" | "run" => Err(
+                "交互式 Codex 需独占环境中的工作区账户，请先结束该环境的其他终端或项目命令。"
+                    .into(),
+            ),
+            _ => Err(INVALID.into()),
+        }
+    }
 }
 
 // Only a successful open creates a lease. Normal paths must report cleanup
@@ -120,7 +143,16 @@ impl GuestSession {
 
     pub fn close(&self) -> Result<(), String> {
         self.closed
-            .get_or_init(|| self.guest.machine.close(self.id))
+            .get_or_init(|| {
+                let result = self.guest.machine.close(self.id);
+                self.guest
+                    .workspace
+                    .lock()
+                    .map_err(|_| UNAVAILABLE)?
+                    .owners
+                    .remove(&self.id);
+                result
+            })
             .clone()
     }
 }
@@ -136,7 +168,15 @@ impl Guest {
         let id = Uuid::new_v4();
         request["op"] = json!("open");
         request["session"] = json!(id);
+        let mut users = self.workspace.lock().map_err(|_| UNAVAILABLE)?;
+        let kind = request["kind"].as_str().ok_or(INVALID)?;
+        users.check(kind)?;
+        let shared_uid = kind != "agent";
+        let exclusive = kind == "codex";
         let info = self.call(request)?;
+        if shared_uid {
+            users.owners.insert(id, exclusive);
+        }
         Ok((
             GuestSession {
                 guest: self.clone(),
@@ -588,7 +628,11 @@ impl Manager {
                     if !dir.join("initialized").try_exists().map_err(|_| STORAGE)? {
                         fs::File::create_new(dir.join("initialized")).map_err(|_| STORAGE)?;
                     }
-                    Ok(Guest { machine, source })
+                    Ok(Guest {
+                        machine,
+                        source,
+                        workspace: Mutex::default(),
+                    })
                 };
                 let result = launch();
                 if result.is_err() {

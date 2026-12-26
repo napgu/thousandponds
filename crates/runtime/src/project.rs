@@ -419,6 +419,7 @@ impl Job<'_> {
                 .as_str()
                 .filter(|s| s.len() <= 65536)
                 .ok_or_else(invalid)?;
+            files::text_ok(output).map_err(TurnError::Failed)?;
             self.protect(output)?;
             Ok(output.to_owned())
         };
@@ -476,6 +477,11 @@ impl Job<'_> {
         self.protect(path)?;
         if !(name == "project_list" && path == ".") {
             crate::environment::check_path(path).map_err(TurnError::Failed)?;
+            if !path.split('/').all(files::allowed) {
+                return Err(TurnError::Failed(
+                    "请检查项目文件名，不能访问隐藏项或疑似凭据路径。".into(),
+                ));
+            }
         }
         match name {
             "project_read" | "project_list" => {
@@ -484,7 +490,14 @@ impl Job<'_> {
                 } else {
                     "list"
                 };
-                let data = text(request(json!({"op":op,"path":path}))?)?;
+                let mut data = text(request(json!({"op":op,"path":path}))?)?;
+                if op == "list" {
+                    data = data
+                        .lines()
+                        .filter(|s| files::allowed(s.trim_end_matches('/')))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
                 self.record_project(&format!("环境 {env} 读取 {path} · {} 字节", data.len()))?;
                 Ok(data)
             }

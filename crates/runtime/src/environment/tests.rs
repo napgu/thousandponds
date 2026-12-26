@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn interactive_codex_is_exclusive_for_the_shared_guest_uid_only() {
+    let mut users = WorkspaceUsers::default();
+    assert!(users.check("codex").is_ok());
+    let id = Uuid::new_v4();
+    users.owners.insert(id, true);
+    for kind in ["shell", "run", "codex", "unknown"] {
+        assert!(users.check(kind).is_err());
+    }
+    assert!(users.check("agent").is_ok());
+    users.owners.insert(id, false);
+    assert!(users.check("codex").is_err());
+    assert!(users.check("run").is_ok());
+    assert!(users.check("shell").is_ok());
+    users.owners.remove(&id);
+    assert!(users.check("codex").is_ok());
+}
+
+#[test]
 fn stopped_edit_preserves_identity_disk_and_explicit_tcg_consent() {
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(temp.path().join("state.db")).unwrap();

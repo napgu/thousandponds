@@ -99,7 +99,8 @@ export async function exerciseGuests(
   }
   const stop = async () => {
     await click(button(page, '停止环境'), 'stop_environment')
-    await expect(button(page, '启动环境')).toBeVisible()
+    await expect(page.locator('.vm-status [role=status]')).toHaveText('已停止', { timeout: 90_000 })
+    await expect(button(page, '启动环境')).toBeEnabled()
   }
   const checkText = async (id: string, path: string, content: string) => {
     const req = { op: 'export_environment', environmentId: id, path, authorized: true }
@@ -122,7 +123,11 @@ export async function exerciseGuests(
     codexMode: 'manual', assistantInteraction: true }
   await refused(send)
   await refused({ ...send, environmentId: b.id })
+  await refused({ ...send, environmentId: a.id, projectId: a.id, projectAuthorized: false })
+  await refused({ ...send, environmentId: a.id, projectId: a.id, projectAuthorized: true, codexMode: 'full_access' })
   await refused({ ...send, environmentId: a.id, projectId: b.id, projectAuthorized: true })
+  await refused({ op: 'configure_environment', environmentId: a.id, cpus: 2, memoryMib: 2048, accelerator,
+    confirmed: true, ...(hardware ? {} : { trustedTest: true }) })
   await refused({ op: 'terminal_open', backend: 'shell', source: 'local', mode: 'login', authorized: true,
     environmentId: a.id, assistantId: b.assistantId, projectId: a.id, cols: 80, rows: 24 })
   const read = { op: 'export_environment', environmentId: a.id, authorized: true }
@@ -228,6 +233,14 @@ export async function exerciseGuests(
     expect(await current()).toMatchObject({ status: 'succeeded', result: expect.stringContaining(result), environmentId: a.id })
     await expect(page.locator('.history')).toContainText(result)
   }
+  await page.getByLabel('任务文本').fill('VM CHAT')
+  const chat = await click(button(page, '发送'), 'submit')
+  await finished(chat.id, 'VM OK')
+  const task = (await snapshot()).tasks.find(t => t.id === chat.id)!
+  expect(task.project).toBe(false)
+  expect(task.sessionId).toBeTruthy()
+  expect((await snapshot()).sessions.find(s => s.id === task.sessionId)?.environmentId).toBe(a.id)
+  await button(page, '新会话').click()
   await choose(combo(page, 'Codex 审批模式'), '手动审批')
   const write = await submit('VM WRITE ' + filename + ' ' + random)
   const requests = () => page.locator('.project-requests').getByRole('button').first()
@@ -308,6 +321,7 @@ export async function exerciseGuests(
     await choose(combo(page, '选择会话'), /历史 · 专属环境 .*VM WAIT/)
   }
   await expect(page.locator('.compose')).toContainText('执行环境已变更')
+  await refused({ ...send, sessionId: task.sessionId })
   await refused({ ...read, path: filename })
   expect(readFileSync(sentinel, 'utf8')).toBe('host:' + random)
   await checkText(b.id, 'owner.txt', 'second-' + random)

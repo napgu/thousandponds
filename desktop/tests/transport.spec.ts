@@ -50,6 +50,67 @@ test('普通浏览器不伪造可用的本机后台', async ({ page }) => {
   await expect(page.locator('input')).toHaveCount(0)
 })
 
+test('镜像准备按次确认，支持取消、失败重试并保护手动镜像', async ({ page }) => {
+  const snapshot = sample()
+  const host: NonNullable<Snapshot['environmentHost']> = {
+    platform: 'windows', qemu: false, image: false, hardware: false, detail: '', python: false, preparation: 'idle',
+  }
+  snapshot.environmentHost = host
+  const requests: Command[] = []
+  await connect(page, async request => {
+    if (request.op === 'snapshot') return { ok: true, snapshot }
+    requests.push(request)
+    if (request.op === 'prepare_environment_image') host.preparation = 'preparing'
+    if (request.op === 'cancel_environment_image') host.preparation = 'cancelling'
+    return { ok: true }
+  })
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('测试对象').click()
+  await button('助手设置').click()
+  await button('专属环境').click()
+  await page.locator('.vm-prerequisites > summary').click()
+  const region = page.getByRole('region', { name: '镜像准备' })
+  const status = region.getByRole('status')
+  const confirm = region.getByRole('checkbox', { name: /我同意下载并核验/ })
+  const download = button('下载并准备镜像')
+  await expect(region).toContainText('python.org')
+  await expect(download).toHaveCount(0)
+  host.python = true
+  await refresh()
+  await expect(region).toContainText('203 MiB')
+  await expect(download).toBeDisabled()
+  expect(requests).toEqual([])
+  await confirm.check()
+  await download.click()
+  await expect(status).toHaveText('正在准备镜像')
+  await expect(region.getByRole('progressbar')).toBeVisible()
+  await button('取消准备').click()
+  await expect(status).toHaveText('正在取消')
+  await expect(button('取消准备')).toBeDisabled()
+  expect(requests).toEqual([{ op: 'prepare_environment_image', confirmed: true }, { op: 'cancel_environment_image' }])
+  host.preparation = 'error'
+  host.preparationError = '测试镜像校验失败'
+  await refresh()
+  await expect(region.getByRole('alert')).toHaveText(host.preparationError)
+  await expect(confirm).not.toBeChecked()
+  await expect(download).toBeDisabled()
+  await confirm.check()
+  await download.click()
+  await expect(status).toHaveText('正在准备镜像')
+  host.preparation = 'ready'
+  host.image = true
+  await refresh()
+  await expect(status).toHaveText('镜像已就绪')
+  await expect(download).toHaveCount(0)
+  host.preparation = 'external'
+  await refresh()
+  await expect(status).toHaveText('已指定外部镜像')
+  await expect(download).toHaveCount(0)
+  expect(requests).toHaveLength(3)
+  await expectOnlySession(page)
+})
+
 test('选择框中方向键只浏览，Escape 逐层退出，Tab 继续表单，不提前切换执行来源', async ({ page }) => {
   const changes: Command[] = []
   await connect(page, async (request) => {

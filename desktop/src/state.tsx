@@ -100,9 +100,12 @@ export function usePonds() {
   const [localPreferences, setLocalPreferences] = useState(loadPreferences)
   const [savingPreferences, setSavingPreferences] = useState<Preferences | null>(null)
   const preferences = savingPreferences ?? snapshot?.webPreferences ?? localPreferences
+  const preparation = snapshot?.environmentHost?.preparation
+  const changingEnvironment = preparation === 'preparing' || preparation === 'cancelling' ||
+    snapshot?.environments?.some(env => env.state === 'starting' || env.state === 'stopping')
   const pollingMs = snapshot?.codexProcesses.some((p) => p.endedAt === null) || snapshot?.tasks.some((task) =>
     task.status === 'queued' || task.status === 'running' || task.status === 'waiting',
-  ) ? 300 : snapshot?.environments?.some(env => env.state === 'starting' || env.state === 'stopping') ? 1000 : 2500
+  ) ? 300 : changingEnvironment ? 1000 : 2500
   const lock = useRef(false)
   const terminalClose = useRef<(() => boolean) | null>(null)
   const polling = useRef<Promise<void> | null>(null)
@@ -248,6 +251,9 @@ export function usePonds() {
     setNotice('')
     setError('')
     let id: ID | null
+    const environmentChange = request.op === 'prepare_environment_image' || request.op === 'cancel_environment_image' ||
+      request.op === 'start_environment' || request.op === 'stop_environment' ||
+      request.op === 'import_environment' || request.op === 'configure_environment'
     try {
       // Drain the previous read before the mutation, and never retry a write on transport failure.
       if (polling.current) await polling.current
@@ -256,10 +262,8 @@ export function usePonds() {
         setError(reply.error)
         return
       }
-      const acknowledgement = request.op === 'start_environment' || request.op === 'stop_environment' ||
-        request.op === 'import_environment' || request.op === 'delete_environment' || request.op === 'configure_environment'
       if (!('id' in reply)) {
-        if (!acknowledgement) throw Error()
+        if (!environmentChange && request.op !== 'delete_environment') throw Error()
         id = null
       } else {
         if ((request.op === 'open_interactive' && reply.id !== null) ||
@@ -281,8 +285,7 @@ export function usePonds() {
     }
     // Keep the settings sheet and its scroll position after inline changes.
     if (request.op === 'set_web_preferences') return
-    if (request.op === 'create_environment' || request.op === 'configure_environment' || request.op === 'start_environment' ||
-      request.op === 'stop_environment' || request.op === 'import_environment') {
+    if (request.op === 'create_environment' || environmentChange) {
       done?.(id)
       return
     }

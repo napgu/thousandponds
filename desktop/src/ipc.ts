@@ -25,8 +25,13 @@ export type EnvironmentHost = {
   image: boolean
   hardware: boolean
   detail: string
+  preparation?: 'idle' | 'preparing' | 'error' | 'ready' | 'external' | 'cancelling'
+  preparationError?: string | null
+  python?: boolean
 }
 type EnvironmentRequest =
+  | { op: 'prepare_environment_image'; confirmed: true }
+  | { op: 'cancel_environment_image' }
   | ({ op: 'create_environment'; assistantId: ID; confirmed: true; trustedTest?: true } & EnvironmentSpec)
   | ({ op: 'configure_environment'; environmentId: ID; confirmed: true; trustedTest?: true }
     & Pick<EnvironmentSpec, 'accelerator' | 'cpus' | 'memoryMib'>)

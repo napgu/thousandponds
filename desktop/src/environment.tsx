@@ -15,6 +15,55 @@ const templates = {
 }
 const accelerators = { kvm: 'KVM', whpx: 'WHPX', tcg: 'TCG 软件模拟' }
 const tcgNote = 'TCG 速度较慢，无法为不受信任的代码提供安全保证。仅用于可信文件和测试任务。'
+const imageState = {
+  idle: '尚未准备镜像', preparing: '正在准备镜像', cancelling: '正在取消',
+  error: '准备失败', ready: '镜像已就绪', external: '已指定外部镜像',
+}
+
+function ImagePreparation({ host }: { host: EnvironmentHost }) {
+  const { busy, write } = useApp()
+  const [consent, agree] = useState(false)
+  const state = host.preparation
+  if (!state) return null
+  const preparing = state === 'preparing' || state === 'cancelling'
+  const download = state === 'idle' || state === 'error'
+  return (
+    <section className="vm-image box" aria-label="镜像准备">
+      <strong role="status">{imageState[state]}</strong>
+      {state === 'external' && <p>执行端已设置 <code>THOUSANDPONDS_VM_IMAGE</code>，不会下载或替换手动指定的镜像。</p>}
+      {state === 'ready' && <p>已为当前用户准备 Linux 镜像和原版 Codex。启动时会再次核验。</p>}
+      {state === 'error' && <p className="warning" role="alert">
+        {host.preparationError || '请检查 Python、网络和可用磁盘空间，然后重新确认下载。'}
+      </p>}
+      {preparing && <>
+        <progress aria-label="镜像准备进度" />
+        <p>{state === 'cancelling' ? '正在结束准备程序，请稍候。' : '执行端正在下载、核验并构建镜像。关闭网页不会中止准备。'}</p>
+        <button type="button" className="outline" disabled={busy || state === 'cancelling'}
+          onClick={() => void write({ op: 'cancel_environment_image' }, '')}>取消准备</button>
+      </>}
+      {download && !host.python && <p className="warning">
+        未找到支持的 Python。{host.platform === 'windows'
+          ? '请从 python.org 安装 Python 3.10 至 3.14 的 64 位版本，使用默认目录。'
+          : <>请通过系统软件包管理器安装 Python 3.10 或更高版本，路径为 <code>/usr/bin/python3</code>。</>}
+        安装后重启执行端。
+      </p>}
+      {download && host.python && <>
+        <p>调用本机 Python，从网络下载固定版本的 Debian 软件包和原版 Linux Codex，核验后写入当前用户的私有镜像目录。
+          首次下载约 203 MiB，请预留 1.5 GiB 空间。</p>
+        <small>不会安装 QEMU、启用系统功能、写入项目目录或覆盖手动镜像。</small>
+        <label className="check">
+          <input type="checkbox" checked={consent} disabled={busy} onChange={e => agree(e.target.checked)} />
+          我同意下载并核验上述文件，授权本次准备。
+        </label>
+        <button type="button" className="primary" disabled={!consent || busy} onClick={() => {
+          if (!consent || busy) return
+          agree(false)
+          void write({ op: 'prepare_environment_image', confirmed: true }, '')
+        }}><Download size={15} />下载并准备镜像</button>
+      </>}
+    </section>
+  )
+}
 
 function Prerequisites({ host }: { host: EnvironmentHost }) {
   const { snapshot } = useApp()
@@ -23,20 +72,28 @@ function Prerequisites({ host }: { host: EnvironmentHost }) {
   return (
     <details className="vm-prerequisites">
       <summary>准备依赖 · {windows ? 'Windows' : 'Linux'} x64
-        <span>{host.qemu ? '已找到 QEMU' : '缺少 QEMU'} · {host.image ? '已找到镜像' : '缺少镜像'} ·
+        <span>{host.qemu ? '已找到 QEMU' : '缺少 QEMU'} · {host.preparation && host.preparation !== 'external'
+          ? imageState[host.preparation] : host.image ? '已找到镜像' : '缺少镜像'} ·
           {host.hardware ? ' 已检测到硬件支持' : ' 请检查硬件加速'}</span>
       </summary>
+      <ImagePreparation key={[host.platform, host.preparation, host.python].join('/')} host={host} />
       {host.detail && <p>{host.detail}</p>}
       <ol>
-        <li>由你核对来源并安装系统的 QEMU x86_64，按需用 <code>THOUSANDPONDS_QEMU</code> 指定程序绝对路径。</li>
+        <li>请另行核对来源并安装 QEMU x86_64。{windows
+          ? '在 Windows 上安装受信任的 QEMU 发行版。'
+          : '在 Debian 或 Ubuntu 上可通过软件包管理器安装 qemu-system-x86。'}</li>
         <li>{windows ? '使用 WHPX 需先在固件中开启虚拟化，在 Windows 功能中启用「Windows 虚拟机监控程序平台」并重启。'
           : '使用 KVM 需在固件中开启虚拟化，确认内核支持 KVM 且当前账户有权访问 /dev/kvm。'}</li>
-        <li>在项目根目录执行 <code>{windows ? 'python' : 'python3'} -IB scripts/pond_vm/build.py --output pond-image{windows && ' --codex'}</code> 核验并准备镜像。
-          将 <code>THOUSANDPONDS_VM_IMAGE</code> 指向该目录的绝对路径。</li>
-        <li>助手选用{agentEngine(snapshot.codexSource)}。{windows && '内置版需要将匹配的 Linux 版 codex 放进镜像目录。'}
-          本机来源需用 <code>THOUSANDPONDS_VM_LOCAL_CODEX</code> 指定对应 Linux 版程序，不能使用 Windows 程序。</li>
+        <li>助手选用{agentEngine(snapshot.codexSource)}。{snapshot.codexSource === 'local'
+          ? <>请用 <code>THOUSANDPONDS_VM_LOCAL_CODEX</code> 指定匹配的 Linux 版程序，不能使用 Windows 程序。</>
+          : '虚拟机内仅使用核验通过的 Linux 版程序。'}</li>
       </ol>
-      <small>修改设置后重启执行端。启动时再次核对依赖，失败后不会切换到其他后端或本机。</small>
+      <details>
+        <summary>手动准备镜像与指定路径</summary>
+        <p>如需手动制作镜像，在同版源码根目录执行 <code>{windows ? 'python' : 'python3'} -IB scripts/pond_vm/build.py --output pond-image --codex</code>。</p>
+        <p>将 <code>THOUSANDPONDS_VM_IMAGE</code> 指向该目录的绝对路径。如未自动找到 QEMU，可用 <code>THOUSANDPONDS_QEMU</code> 指定程序绝对路径。</p>
+      </details>
+      <small>修改环境变量后重启执行端。启动失败不会切换到其他后端或本机。</small>
     </details>
   )
 }

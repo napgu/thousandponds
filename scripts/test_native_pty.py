@@ -249,7 +249,8 @@ api_key_model_discovery = false
                    TEMP=env["TMPDIR"], TMP=env["TMPDIR"])
     args = ("--data-dir", tmp / "private")
     selected = threading.Event()
-    with process(root, "thousandponds-executor", env, *args, "--project", first, "--project", second,
+    grant = "--full-access-terminal-project" if preset == "full_access" else "--terminal-project"
+    with process(root, "thousandponds-executor", env, *args, grant, first, grant, second,
                  selection_ready=selected) as executor:
         deadline = time.monotonic() + 15
         while not (tmp / "private" / "executor-v1.endpoint").exists():
@@ -289,7 +290,7 @@ api_key_model_discovery = false
             # Wait for the console receipt before asking the browser to pick.
             # Otherwise graphical builds may open the native folder dialog.
             selected.clear()
-            executor.stdin.write(f"project {second}\n".encode())
+            executor.stdin.write(f"terminal-project {second}\n".encode())
             executor.stdin.flush()
             assert selected.wait(15), "executor did not confirm the second project"
             api = Terminal(owner, owner.pick(), "api")

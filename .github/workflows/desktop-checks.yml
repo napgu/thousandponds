@@ -96,7 +96,7 @@ jobs:
       - name: Verify manual approval with two roots and the owner-confirmed Windows sandbox
         if: runner.os == 'Windows'
         run: python -IB scripts/test_native_pty.py target/debug --preset manual
-      - name: Select and append projects through WebView2 and the native Windows folder picker
+      - name: Select and append projects through the launcher, Chrome and the native Windows folder picker
         if: runner.os == 'Windows'
         run: node desktop/tests/windows-picker.mjs
       - name: Verify the GUI helper receives a private ConPTY and can be cancelled
@@ -116,7 +116,7 @@ jobs:
           # Server 2022 has no MXC and must reject the command before starting it.
           PONDS_REQUIRE_PROJECT_COMMANDS: '0'
         run: cargo test --locked -p thousandponds-runtime --lib agent::tests::project -- --ignored --test-threads=1 --nocapture
-      - name: Check native project picker IPC permissions
+      - name: Check the launcher only grants its fixed launch command
         run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml packaged_capability_allows_only_the_main_window_to_dispatch
       - name: Verify signed updater vectors, origin and redirect policy
         if: runner.os == 'Windows' || runner.os == 'Linux'
@@ -137,6 +137,7 @@ jobs:
             export PONDS_REQUIRE_PROJECT_COMMANDS=1
             python3 -IB scripts/test_native_pty.py target/debug --preset auto_review
             python3 -IB scripts/test_native_pty.py target/debug --preset manual
+            CHROMIUM_PATH="$(command -v google-chrome)" python3 -IB scripts/test_native_pty.py target/debug --browser
           fi
           cargo test --locked -p thousandponds-runtime --lib agent::tests:: -- --ignored --test-threads=1 --nocapture
           cargo test --locked -p thousandponds-runtime --lib cli::tests::codex_sources_and_one_time_authorization -- --ignored --exact

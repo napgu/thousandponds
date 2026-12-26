@@ -76,6 +76,6 @@ type Output = {ok: true, data: string, nextCursor: number, exited: boolean, trun
 python3 -IB scripts/test_native_pty.py target/debug --browser
 ```
 
-该项通过本机执行端的 `--project` 提供两个临时非 Git 目录。Playwright 从网页领取选择、确认信任、核对自动审核和两条路径、输入确认、完成两轮交互并关闭终端。模拟上游分别检查进程工作目录、真实工具回传、磁盘内容和上下文。该用例不覆盖系统目录对话框、真实账号登录或真实计费。
+该项通过本机执行端的 `--terminal-project` 授权两个临时非 Git 目录用于一次终端启动。普通 `--project` 仅提供目录选择。无头模式的 Full Access 终端另需 `--full-access-terminal-project` 和网页二次确认。Playwright 从网页领取选择、确认信任、核对自动审核和两条路径、输入确认、完成两轮交互并关闭终端。模拟上游分别检查进程工作目录、真实工具回传、磁盘内容和上下文。该用例不覆盖系统目录对话框、真实账号登录或真实计费。
 
 [原生 Codex 的 Git 元数据收集](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/turn_metadata.rs#L689-L708)独立于环境提示词。实际测试中，即使关闭环境提示词和分析，工作区的绝对路径仍可能随 Responses 客户端元数据发出。当前助手禁用了原生 shell，仅给 app-server 进程提供空的私有程序搜索目录和隔离的 Git 环境。回归检查模拟供应商收到的请求体，确保不含测试目录名、Git 远端或 HEAD。独立运行的构建沙箱及本人操作的原版终端仍使用各自的环境。

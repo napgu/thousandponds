@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { expect, type APIResponse, type Locator, type Page } from '@playwright/test'
 import type { Environment, Snapshot } from '../src/ipc'
 import { choose, combo, expectOptions } from './choices'
+import { transferProject } from './environment-directory'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 type Click = (target: Locator, op: string) => Promise<{ id: string }>
@@ -147,6 +148,12 @@ export async function exerciseGuests(
   await page.getByLabel('环境内相对路径').fill('owner.txt')
   await click(button(page, '确认导出到网页'), 'export_environment')
   await expect(page.getByLabel('导出内容')).toHaveValue('first-' + random)
+  await transferProject(page, root, a.id, random)
+  const directory = { op: 'export_environment_project', environmentId: a.id, path: 'project', authorized: true }
+  await refused({ ...directory, authorized: false })
+  await refused({ ...directory, environmentId: b.id })
+  await refused({ ...directory, op: 'import_environment_project', files: [{ path: 'README.md', content: 'replacement' }] })
+  await checkText(a.id, 'project/README.md', 'Demo')
   await close()
   await refused({ ...read, environmentId: b.id, path: 'owner.txt' })
 
@@ -289,6 +296,7 @@ export async function exerciseGuests(
   const restarted = await ready(a.id)
   expect(restarted.pid).not.toBe(first.pid)
   await checkText(a.id, filename, random)
+  await checkText(a.id, 'project/README.md', 'Demo')
   const loaded = await submit('VM READ ' + filename)
   await finished(loaded, 'VM OK ' + random)
   if (process.env.THOUSANDPONDS_VM_LOCAL_CODEX) {

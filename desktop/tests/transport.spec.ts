@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Command, Snapshot } from '../src/ipc'
 import { connect, expectOnlySession } from './fixture'
 import { choose, combo, expectOptions } from './choices'
@@ -50,6 +52,62 @@ test('普通浏览器不伪造可用的本机后台', async ({ page }) => {
   await expect(page.locator('input')).toHaveCount(0)
 })
 
+test('项目目录仅在核对清单后上传，路径和编码错误阻断整次导入', async ({ page }, info) => {
+  const snapshot = sample()
+  snapshot.environmentHost = { platform: 'linux', qemu: true, image: true, hardware: false, detail: '' }
+  snapshot.environments = [{
+    id: 'guest', assistantId: 'assistant', accelerator: 'tcg', state: 'running',
+    template: 'debian13', cpus: 1, memoryMib: 1024, diskGib: 2,
+  }]
+  const calls: Command[] = []
+  await connect(page, async req => {
+    if (req.op === 'snapshot') return { ok: true, snapshot }
+    calls.push(req)
+    return { ok: true }
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('测试对象').click()
+  await button('管理专属环境').click()
+  await page.getByText('导入或导出项目目录', { exact: true }).click()
+  const picker = page.getByLabel('选择本机项目目录')
+  const send = button('确认导入项目')
+  const confirm = page.getByRole('checkbox', { name: /我已核对清单/ })
+  for (const [index, data] of ['\u0080', Buffer.of(255, 255), 'a'.repeat(65537)].entries()) {
+    const invalid = info.outputPath('invalid' + index)
+    mkdirSync(invalid, { recursive: true })
+    writeFileSync(join(invalid, 'file.txt'), data)
+    await picker.setInputFiles(invalid)
+    await expect(page.getByRole('alert')).toContainText('UTF-8')
+    await expect(send).toBeDisabled()
+  }
+  const folder = info.outputPath('demo')
+  mkdirSync(join(folder, 'node_modules'), { recursive: true })
+  writeFileSync(join(folder, 'node_modules', 'package.js'), 'ignore')
+  writeFileSync(join(folder, 'credentials.json'), 'ignore')
+  for (let i = 0; i < 8; i++) writeFileSync(join(folder, i + '.txt'), '\t'.repeat(65536))
+  await picker.setInputFiles(folder)
+  const list = page.getByRole('region', { name: '项目文件清单' })
+  await expect(list).toContainText('8 个文件 · 524288 字节')
+  await expect(list).toContainText('已跳过 2')
+  await confirm.check()
+  const root = page.getByLabel('环境内项目目录名')
+  for (const invalid of ['../files', '.env', 'dir/sub', 'ＣＯＮ', 'hello ', 'a:b', 'a\\b', 'a'.repeat(256)]) {
+    await root.fill(invalid)
+    await expect(confirm).toBeDisabled()
+    await expect(send).toBeDisabled()
+  }
+  await root.fill('project')
+  await expect(confirm).not.toBeChecked()
+  expect(calls).toEqual([])
+  await confirm.check()
+  await send.click()
+  await expect(page.getByText('已导入 /workspace/project，共 8 个文件。')).toBeVisible()
+  expect(calls).toHaveLength(1)
+  expect(Buffer.byteLength(JSON.stringify(calls[0]))).toBeLessThan(2 * 1024 * 1024)
+  expect(JSON.stringify(calls)).not.toContain('ignore')
+  await expectOnlySession(page)
+})
+
 test('镜像准备按次确认，支持取消、失败重试并保护手动镜像', async ({ page }) => {
   const snapshot = sample()
   const host: NonNullable<Snapshot['environmentHost']> = {
@@ -78,7 +136,8 @@ test('镜像准备按次确认，支持取消、失败重试并保护手动镜�
   await expect(download).toHaveCount(0)
   host.python = true
   await refresh()
-  await expect(region).toContainText('203 MiB')
+  await expect(region).toContainText('205 MiB')
+  await expect(region).toContainText('代理设置不会传入虚拟机')
   await expect(download).toBeDisabled()
   expect(requests).toEqual([])
   await confirm.check()

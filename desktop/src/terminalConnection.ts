@@ -116,7 +116,9 @@ export function connectTerminal(host: HTMLElement, sessionId: string, events: Ev
 
   function resize() {
     const size = fit.proposeDimensions()
-    if (!size) return
+    // During dialog teardown the host may no longer have a computed height.
+    // Fit can report NaN, which xterm rejects even after clamping.
+    if (!size || !Number.isSafeInteger(size.cols) || !Number.isSafeInteger(size.rows)) return
     term.resize(Math.max(20, Math.min(300, size.cols)), Math.max(5, Math.min(100, size.rows)))
     void flush()
   }

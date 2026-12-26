@@ -468,7 +468,7 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
               : <>
                 {service?.configured && (
                   <span>{project ? '仅新任务使用此项目，发送前需授权'
-                    : '未授权项目。查看目录前请先选择项目。'}</span>
+                    : '未授权项目。请选择项目并授权新任务。'}</span>
                 )}
                 {service && <span>{recursive
                   ? '递归委派可能多次计费'

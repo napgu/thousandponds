@@ -83,20 +83,20 @@ try {
   await run('git', ['init', '--quiet', repo])
   await launch()
   const button = name => page.getByRole('button', { name, exact: true })
-  const dialog = page.getByRole('dialog')
+  const setupDialog = page.getByRole('dialog')
   await button('全局设置').click()
   await button('供应商设置').click()
   await button('添加供应商').click()
-  await dialog.getByLabel('供应商名称').fill('本机验收')
-  await dialog.getByLabel('服务 URL').fill('https://example.invalid/v1')
-  await dialog.getByLabel('API Key').fill('only-a-test-credential-42')
-  await dialog.getByLabel('自定义模型').fill('test-model')
+  await setupDialog.getByLabel('供应商名称').fill('本机验收')
+  await setupDialog.getByLabel('服务 URL').fill('https://example.invalid/v1')
+  await setupDialog.getByLabel('API Key').fill('only-a-test-credential-42')
+  await setupDialog.getByLabel('自定义模型').fill('test-model')
   await button('保存供应商').click()
-  await dialog.waitFor({ state: 'hidden' })
+  await setupDialog.waitFor({ state: 'hidden' })
   await button('添加水系').click()
-  await dialog.getByLabel('助手名称').fill('选择验收')
+  await setupDialog.getByLabel('助手名称').fill('选择验收')
   await button('创建助手').click()
-  await dialog.waitFor({ state: 'hidden' })
+  await setupDialog.waitFor({ state: 'hidden' })
 
   async function pick(action, folder, decision, expected = folder) {
     await button(action).click()
@@ -133,6 +133,7 @@ try {
     // Use the real native picker again. The same trusted roots must be
     // accepted after restart without creating any new trust records.
     await page.setViewportSize({ width: 1460, height: 980 })
+    const dialog = page.getByRole('dialog')
     const opening = page.waitForRequest(r => r.method() === 'POST' &&
       r.url() === new URL('/api/v1/commands', page.url()).href && r.postDataJSON().op === 'terminal_open',
     { timeout: 60_000 })

@@ -201,7 +201,10 @@ impl Installation {
         if !is_appimage()
             || uid() == 0
             || env::var_os("TARGET_APPIMAGE").is_some()
-            || BUILD != format!("ThousandPonds-AppImage-v1:{version}\0")
+            // Stable versions such as 0.1.0 make this exactly 32 bytes. LLVM
+            // can otherwise split the marker into immediate comparison operands,
+            // leaving no contiguous version string for the offline package gate.
+            || std::hint::black_box(BUILD) != format!("ThousandPonds-AppImage-v1:{version}\0")
         {
             return Err(PATH.into());
         }

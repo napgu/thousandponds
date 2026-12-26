@@ -60,6 +60,12 @@ class LocalPackage(unittest.TestCase):
         self.cli = self.resources / ("codex" + self.ext)
         self.cli.write_bytes(self.agent)
         self.cli.chmod(0o755)
+        if platform == "windows":
+            for name, helper in local.CODEX["platforms"]["win32-x64"]["helpers"].items():
+                payload = name.encode("ascii")
+                self.enterContext(patch.dict(helper, size=len(payload), sha256=hashlib.sha256(payload).hexdigest()))
+                (self.resources / name).write_bytes(payload)
+                (self.resources / name).chmod(0o755)
         for role in ("executor", "web"):
             path = self.data / ("thousandponds-" + role + self.ext)
             path.write_bytes(binary(platform, role))
@@ -77,8 +83,8 @@ class LocalPackage(unittest.TestCase):
         metadata = json.loads((result / "manifest.json").read_bytes())
         self.assertEqual((metadata["version"], metadata["source"], metadata["platform"]),
                          (VERSION, SOURCE, platform))
-        self.assertEqual(metadata["codexVersion"], "0.178.0")
-        self.assertEqual(len(metadata["files"]), 6)
+        self.assertEqual(metadata["codexVersion"], local.CODEX["version"])
+        self.assertEqual(len(metadata["files"]), 8 if platform == "windows" else 6)
         for name, record in metadata["files"].items():
             original = (self.data / name).read_bytes()
             self.assertEqual(record, {"size": len(original), "sha256": hashlib.sha256(original).hexdigest()})
@@ -104,7 +110,19 @@ class LocalPackage(unittest.TestCase):
         self.check_package("windows")
         with zipfile.ZipFile(self.archive) as package:
             self.assertIsNone(package.testzip())
-            self.assertEqual(len(package.namelist()), 7)
+            self.assertEqual(len(package.namelist()), 9)
+
+    def test_windows_missing_or_replaced_helper(self):
+        self.build("windows")
+        for name in local.CODEX["platforms"]["win32-x64"]["helpers"]:
+            path = self.resources / name
+            original = path.read_bytes()
+            path.write_bytes(b"x" * len(original))
+            self.invalid_source()
+            path.unlink()
+            self.invalid_source()
+            path.write_bytes(original)
+            path.chmod(0o755)
 
     def test_linux_tar(self):
         self.check_package("linux")
@@ -191,7 +209,7 @@ class LocalPackage(unittest.TestCase):
                         entry = zipfile.ZipInfo(name)
                         entry.create_system = 3
                         entry.compress_type = zipfile.ZIP_DEFLATED
-                        entry.external_attr = (stat.S_IFREG | (0o755 if i < 3 else 0o644)) << 16
+                        entry.external_attr = (stat.S_IFREG | (0o755 if i < 5 else 0o644)) << 16
                         if i == 0 and change == "link":
                             entry.external_attr = (stat.S_IFLNK | 0o755) << 16
                         if i == 0 and change == "escape":

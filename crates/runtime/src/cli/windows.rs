@@ -8,7 +8,6 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_Profile, FOLDERID_RoamingAppData},
 };
 
-const CODEX: &str = "6eec5fe53d543a96e588e4c21810824b31154770dea9dac1ad2c1d9c8a177c42";
 const CLAUDE: &str = "75202132ee12f652d018d711092243bbfce75c36b450b3d705ade897f6196f5a";
 const OPEN: &str = "721a50a74930e6a51b15b149e53d610bf3e6f85bad5f7db87ad357852f30a463";
 const BASELINE: &str = "7226cc2a3b2cc156233fe49dec70692f53328efb5fff924839d338c701203a4d";
@@ -40,7 +39,10 @@ fn candidates(backend: Backend) -> Result<Vec<PathBuf>> {
             if local_path(&root)
                 && let Ok(target) = fs::read_link(root.join("current"))
             {
-                let release = root.join(r"releases\0.178.0-x86_64-pc-windows-msvc");
+                let release = root.join(format!(
+                    r"releases\{}-x86_64-pc-windows-msvc",
+                    super::codex_version()
+                ));
                 if target == release || target == Path::new(&format!(r"\\?\{}", release.display()))
                 {
                     paths.push(release.join(r"bin\codex.exe"));
@@ -145,11 +147,21 @@ fn pinned(path: &Path, size: u64, hashes: &[&str]) -> Result<fs::File> {
     Ok(file)
 }
 
-pub(crate) fn verify_agent(path: &Path) -> Result<fs::File> {
-    if !cfg!(target_arch = "x86_64") {
-        return Err(CliError::Version);
+fn codex(path: &Path) -> Result<fs::File> {
+    let pin = super::pins::native().ok_or(CliError::Version)?;
+    pinned(path, pin.size, &[&pin.sha256])
+}
+
+pub(super) fn verify_agent(path: &Path) -> Result<Vec<fs::File>> {
+    let mut files = vec![codex(path)?];
+    let root = path.parent().ok_or(CliError::Version)?;
+    // Upstream's helper_materialization checks siblings of codex.exe first.
+    // A missing helper must never trigger a fallback to the process PATH.
+    let pin = super::pins::native().ok_or(CliError::Version)?;
+    for (name, helper) in &pin.helpers {
+        files.push(pinned(&root.join(name), helper.size, &[&helper.sha256])?);
     }
-    pinned(path, 400_628_016, &[CODEX])
+    Ok(files)
 }
 
 pub(crate) fn verify_native(path: &Path, backend: Backend) -> Result<Vec<fs::File>> {
@@ -157,7 +169,7 @@ pub(crate) fn verify_native(path: &Path, backend: Backend) -> Result<Vec<fs::Fil
         return Err(CliError::Version);
     }
     let executable = match backend {
-        Backend::Codex => pinned(path, 400_628_016, &[CODEX])?,
+        Backend::Codex => codex(path)?,
         Backend::Claude => pinned(path, 319_077_536, &[CLAUDE])?,
         Backend::Opencode => pinned(path, 271_539_592, opencode_digests(supports_avx2()))?,
         Backend::Responses => return Err(CliError::Invalid),
@@ -168,6 +180,16 @@ pub(crate) fn verify_native(path: &Path, backend: Backend) -> Result<Vec<fs::Fil
             .parent()
             .and_then(Path::parent)
             .ok_or(CliError::Version)?;
+        // In the npm and standalone layouts the helpers are in codex-resources.
+        // Reject unverified siblings that would take precedence over these files.
+        let pin = super::pins::native().ok_or(CliError::Version)?;
+        if pin
+            .helpers
+            .keys()
+            .any(|name| path.with_file_name(name).try_exists().unwrap_or(true))
+        {
+            return Err(CliError::Version);
+        }
         let package = root.join("codex-package.json");
         let companion = |name: &str, size, hash| {
             pinned(&root.join(name), size, &[hash]).map_err(|_| CliError::Version)
@@ -178,18 +200,18 @@ pub(crate) fn verify_native(path: &Path, backend: Backend) -> Result<Vec<fs::Fil
             files.push(companion(
                 "codex-package.json",
                 206,
-                "a6d5afb9d0f918387b7d2a1e67c47ffed6485beb1956872e47236b37f3fe2513",
+                "a43612822644c6a5cad5b18f870bea80be50bc0033eb1e8046ccf4f072d54884",
             )?);
         } else {
             files.push(companion(
                 "codex-package.json",
                 261,
-                "b31bbf244ad02a9094f07544e56caface300927d8e6d484308353d5721923095",
+                "ff5afc052235091afe18e9fdac0c7b276d6ccb4a130c4eff73563749432ccbc2",
             )?);
             files.push(companion(
                 "bin/codex-exec-server.exe",
-                86_947_120,
-                "d36f20d52ebd6ae96e0debc071f78912e717b85085581ab9ce0306562c84ac01",
+                87_433_520,
+                "967a30b8c39b06985e5b2526dc14f6b2f4c53570bfb7f2cda7e100798ff74734",
             )?);
         }
         for line in include_str!("codex-windows-x64.sha256").lines() {

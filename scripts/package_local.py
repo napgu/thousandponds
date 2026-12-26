@@ -61,7 +61,7 @@ def package(destination):
             [agent, "--version"], env={**os.environ, "CODEX_HOME": str(home)},
             cwd=work, stdin=subprocess.DEVNULL, timeout=20,
         )
-        if version.split()[-1:] != [codex.PINS["version"].encode("ascii")]:
+        if version.strip() != f"codex-cli {codex.version(platform)}".encode("ascii"):
             raise ValueError("Unexpected bundled Codex version")
         for program in programs.values():
             help_text = subprocess.check_output(
@@ -77,7 +77,7 @@ def package(destination):
             if b"--data-dir" not in help_text:
                 raise ValueError(f"Missing local startup instructions for {program.name}")
         stage.rename(destination)
-    print(f"Verified the executor, web service and Codex {codex.PINS['version']} in {destination}")
+    print(f"Verified the executor, web service and Codex {codex.version(platform)} in {destination}")
 
 
 if __name__ == "__main__":

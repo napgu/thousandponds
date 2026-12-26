@@ -7,7 +7,7 @@ use tokio::process::Command;
 // Only these native distributions have a reviewed command/response contract.
 pub(super) fn version(backend: Backend) -> &'static str {
     match backend {
-        Backend::Codex => "0.178.0",
+        Backend::Codex => super::pins::version(),
         Backend::Claude => "2.1.351",
         Backend::Opencode => "2.6.1",
         Backend::Responses => "",
@@ -17,20 +17,12 @@ pub(super) fn version(backend: Backend) -> &'static str {
 fn checksum(backend: Backend) -> Result<&'static str> {
     use Backend::*;
     Ok(match (env::consts::OS, env::consts::ARCH, backend) {
-        ("linux", "x86_64", Codex) => {
-            "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4"
-        }
+        (_, _, Codex) => &super::pins::native().ok_or(CliError::Version)?.sha256,
         ("linux", "x86_64", Claude) => {
             "cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850"
         }
         ("linux", "x86_64", Opencode) => {
             "25c545e46011ddbed9db0bd66c6fd5da406548572e51c74e4b918ed1f02761e6"
-        }
-        ("macos", "aarch64", Codex) => {
-            "0c74a23811249746933bfb63fa345d14486cd88f199701b600ea503466e27532"
-        }
-        ("macos", "x86_64", Codex) => {
-            "d5bad4527864a89b5052b9e688d3ef58c0e06ac0e5f67059446a3836cd5fba7b"
         }
         ("macos", "aarch64", Claude) => {
             "0f19a841eeb28706d4264421655fdf2a456d256ec2f3a154ee7f0bce0171634c"
@@ -52,7 +44,11 @@ pub(super) fn verify(path: &Path, backend: Backend) -> Result<()> {
     let expected = checksum(backend)?;
     let mut file = fs::File::open(path).map_err(|_| CliError::Missing)?;
     let metadata = file.metadata().map_err(|_| CliError::Version)?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 * 1024 {
+    if !metadata.is_file()
+        || metadata.len() > 1024 * 1024 * 1024
+        || backend == Backend::Codex
+            && super::pins::native().is_none_or(|pin| metadata.len() != pin.size)
+    {
         return Err(CliError::Version);
     }
     #[cfg(unix)]

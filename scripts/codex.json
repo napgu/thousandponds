@@ -1,5 +1,5 @@
 {
-  "version": "0.178.0",
+  "version": "0.180.0",
   "notices": {
     "LICENSE": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
     "NOTICE": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
@@ -8,31 +8,47 @@
   "platforms": {
     "linux-x64": {
       "vendor": "x86_64-unknown-linux-musl",
-      "archiveSize": 159961158,
-      "sha512": "B/+rnXGqC65TJO29PE38R2W/q+fdUe3l/+EMtStML5l2+0RHWO++8U2nOYMz26CYIeXO4b/m6eQluGbi9Upb+g==",
-      "size": 308552632,
-      "sha256": "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4"
+      "archiveSize": 163489578,
+      "sha512": "J4NDVus5omTCK+onN+a8KFUcXmP2ddc3FB/FPikrGQfIU5eJyMZ/5gu5bvp49+9pbbvx2YwO6VDMqmT+arcyQg==",
+      "size": 317412152,
+      "sha256": "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b",
+      "archiveSha256": "237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571",
+      "previousSha256": "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4"
     },
     "win32-x64": {
       "vendor": "x86_64-pc-windows-msvc",
-      "archiveSize": 169649929,
-      "sha512": "/U9I4O4fMDw6NHxvFhgtWnE0LVnQHIOz/dE8ktVFCH/K6dE/3AeDTa2/02KJ9/Itle7zxIyTjYepypJJmLnzAg==",
-      "size": 400628016,
-      "sha256": "6eec5fe53d543a96e588e4c21810824b31154770dea9dac1ad2c1d9c8a177c42"
+      "archiveSize": 173135347,
+      "sha512": "d2lvL89PG2IqUOoF66EeGOUP9swhXcXDrjcEUqf0oEwa6jUWbGGpi6pnZWugr4UsqsHNcPgMlA5JnHINRH6g0Q==",
+      "size": 412357936,
+      "sha256": "1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2",
+      "archiveSha256": "a268036769577a16341c3adfa83671ad659d18e955f8293ef803ef8ada7774ed",
+      "helpers": {
+        "codex-command-runner.exe": {
+          "size": 2296624,
+          "sha256": "5433b855171d9ee40a76636640fb85a8f036617b63326abfee1a0ad0278a8039"
+        },
+        "codex-windows-sandbox-setup.exe": {
+          "size": 8790320,
+          "sha256": "21a047337c2225f5918a37814502984e69df983a3882f740da3787b9a381ca5d"
+        }
+      },
+      "previousSha256": "6eec5fe53d543a96e588e4c21810824b31154770dea9dac1ad2c1d9c8a177c42"
     },
     "darwin-arm64": {
       "vendor": "aarch64-apple-darwin",
       "archiveSize": 144187423,
       "sha512": "q28a5045JXJ76XC+YkT/YdBg3Ua9VkycXxhK2YEO41FeTWoFA/Vypsd2xpfp6//+k8oQp9c+Enhkb0IesB0yQg==",
       "size": 294045600,
-      "sha256": "0c74a23811249746933bfb63fa345d14486cd88f199701b600ea503466e27532"
+      "sha256": "0c74a23811249746933bfb63fa345d14486cd88f199701b600ea503466e27532",
+      "version": "0.178.0"
     },
     "darwin-x64": {
       "vendor": "x86_64-apple-darwin",
       "archiveSize": 155586237,
       "sha512": "mJ/DMpC5UqlqcO44b0x50dNb674Ml4UZA44b5CmqqCm+PFcHUdQLkwprXF/moj+6H0MFapPKN4DX6eF3kE65sA==",
       "size": 314390496,
-      "sha256": "d5bad4527864a89b5052b9e688d3ef58c0e06ac0e5f67059446a3836cd5fba7b"
+      "sha256": "d5bad4527864a89b5052b9e688d3ef58c0e06ac0e5f67059446a3836cd5fba7b",
+      "version": "0.178.0"
     }
   }
 }

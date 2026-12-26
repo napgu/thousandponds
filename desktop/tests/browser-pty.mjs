@@ -4,9 +4,9 @@
 // Only the Responses provider is synthetic. Never pass an existing profile.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,17 +17,19 @@ const win = process.platform === 'win32'
 assert(win || process.platform === 'linux')
 assert(process.argv.length === 3, 'Expected the unpacked distribution directory')
 const { version, platforms } = JSON.parse(readFileSync('scripts/codex.json', 'utf8'))
-if (!existsSync('scripts/test_native_pty.py')) {
-  console.log('SKIP native PTY runtime is not integrated in this checkout')
-  process.exit(0)
-}
 const dist = realpathSync(process.argv[2])
 const suffix = win ? '.exe' : ''
-assert.equal(statSync(join(dist, 'codex-agent', 'codex' + suffix)).size, platforms[process.platform + '-x64'].size)
+const binary = join(dist, 'codex-agent', 'codex' + suffix)
+const pin = platforms[process.platform + '-x64']
+assert.equal(statSync(binary).size, pin.size)
+const digest = createHash('sha256')
+for await (const chunk of createReadStream(binary)) digest.update(chunk)
+assert.equal(digest.digest('hex'), pin.sha256)
 
 const tag = () => randomBytes(6).toString('hex')
 const key = 'synthetic-' + tag() + tag()
 const prompt = '检查目录' + tag()
+const interrupt = '取消测试' + tag()
 const reason = 'Verify temporary directory ' + tag()
 const answer = 'Verified' + tag()
 const model = 'fixture'
@@ -50,6 +52,7 @@ if (win) {
 }
 
 let calls = 0
+let interrupted = false
 let providerError
 const server = createServer(async (req, res) => {
   try {
@@ -72,6 +75,17 @@ const server = createServer(async (req, res) => {
     }
     if (payload.tools?.length) {
       assert(JSON.stringify(payload.input).includes(prompt))
+      if (calls === 2) {
+        assert(JSON.stringify(payload.input).includes(interrupt))
+        assert(JSON.stringify(payload.input).includes(answer), 'Missing previous CLI turn')
+        calls++
+        // Keep the second turn open. Ctrl+C must abort its real HTTP stream
+        // without sending another command or closing the whole terminal.
+        res.once('close', () => { interrupted = true })
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(': waiting for interruption\n\n')
+        return
+      }
       assert(calls < 2)
       if (calls++ === 0) {
         assert(payload.tools.some(tool => tool.name === 'exec_command'))
@@ -252,6 +266,16 @@ api_key_model_discovery = false
   await see(win ? '(Get-Location).Path' : 'pwd')
   await see('Yes, proceed')
   assert.equal(calls, 1)
+  // Drop only the browser's connectivity. The real pending approval must
+  // survive a read failure without a duplicate prompt or automatic answer.
+  await page.context().setOffline(true)
+  await expect(dialog.getByRole('status')).toContainText('连接中断', { timeout: 20_000 })
+  await expect(input).toHaveAttribute('readonly')
+  await page.context().setOffline(false)
+  await expect(dialog.getByRole('status')).toContainText('已连接', { timeout: 20_000 })
+  await expect(input).not.toHaveAttribute('readonly')
+  await see(reason)
+  assert.equal(calls, 1)
   if (process.env.PONDS_PTY_SCREENSHOT) {
     // Disposable prompt only, before the independent API test starts.
     await page.screenshot({ path: process.env.PONDS_PTY_SCREENSHOT })
@@ -259,7 +283,16 @@ api_key_model_discovery = false
   await page.keyboard.press('y')
   await see(answer)
   assert.equal(calls, 2)
-  console.log('PASS Chromium → packaged Web → executor → Codex', version, 'manual approval and cwd')
+  console.log('PASS Chromium → packaged Web → executor → Codex', version, 'reconnect, manual approval and cwd')
+  await delay(650)
+  await page.keyboard.insertText(interrupt)
+  await see(interrupt)
+  await delay(400)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => calls, { timeout: 20_000 }).toBe(3)
+  await page.keyboard.press('Control+c')
+  await expect.poll(() => interrupted, { timeout: 20_000 }).toBe(true)
+  console.log('PASS Ctrl+C interrupted the second CLI request')
   await delay(500)
   await page.keyboard.type('/quit')
   await delay(350)
@@ -269,8 +302,14 @@ api_key_model_discovery = false
   assert((await (await closed).json()).ok)
   await button('完成').click()
 
-  executor.child.stdin.write('terminal-project ' + extra + '\n')
-  await expect.poll(() => executor.err.includes('请在网页核对'), { timeout: 15_000 }).toBe(true)
+  await stop(executor)
+  const loginSettings = readFileSync(daily, 'utf8')
+  const restarted = launch('executor')
+  restarted.child.stdin.write('terminal-project ' + extra + '\n')
+  await expect.poll(() => restarted.err.includes('请在网页核对'), { timeout: 20_000 }).toBe(true)
+  await expect.poll(() => existsSync(join(data, 'executor-v1.endpoint')), { timeout: 20_000 }).toBe(true)
+  await page.reload()
+  await expect(page.getByRole('button', { name: '交互式 CLI' })).toBeVisible({ timeout: 30_000 })
   await open(true)
   await see('推理 URL')
   await type('https://ponds.invalid/v1/responses')
@@ -297,15 +336,18 @@ api_key_model_discovery = false
   const output = await Promise.all(reads)
   assert.deepEqual(errors, [])
   assert(!Buffer.concat(output).includes(key), 'The synthetic API key was echoed by the terminal')
-  assert.equal(calls, 2)
-  assert(!readFileSync(daily, 'utf8').includes(key))
+  assert.equal(calls, 3)
+  const preserved = readFileSync(daily, 'utf8')
+  assert(!preserved.includes(key))
+  assert.equal(preserved, loginSettings, 'Disposable login settings changed in API mode')
   assert(!existsSync(join(config, 'auth.json')))
   const fresh = waitFor('snapshot')
   await page.reload()
   const state = (await (await fresh).json()).snapshot
   assert(!state.tasks.length && !state.memories.length && !state.providers.length)
+  assert.deepEqual(state.trustedProjects.map(entry => entry.path).sort(), [project, extra].sort())
   assert(!JSON.stringify(state).includes(key))
-  console.log('PASS isolated API launch, hidden input, explicit close and clean snapshot')
+  console.log('PASS trust after restart, isolated API launch, hidden input, explicit close and clean snapshot')
 }
 
 try {

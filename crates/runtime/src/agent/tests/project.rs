@@ -474,6 +474,7 @@ fn compact(socket: TcpStream, value: &str) {
 // This keeps concurrent sibling requests out of the review dialogue.
 fn open_tree(c: &Case, source: &str, root: &Value) -> (Value, TcpStream) {
     let mut writer = None;
+    let legacy = task(&c.snapshot(), root)["codexMode"] == "legacy";
     // Five plans and three leaves, in any legal order.
     for _ in 0..8 {
         // A leaf may finish before it can send its first provider request.
@@ -512,7 +513,11 @@ fn open_tree(c: &Case, source: &str, root: &Value) -> (Value, TcpStream) {
             compact(socket, &plan.to_string());
             continue;
         }
-        native::assert_request(&request);
+        if legacy {
+            native::assert_request(&request);
+        } else {
+            native::assert_owner_input_request(&request);
+        }
         assert!(native::has_tool(&request, "project_write"));
         assert!(!native::has_tool(&request, "delegate"));
         if !native::has_message(&request, "user", CHANGE) {
@@ -524,7 +529,7 @@ fn open_tree(c: &Case, source: &str, root: &Value) -> (Value, TcpStream) {
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["prompt"] == CHANGE)
+            .find(|t| t["prompt"] == CHANGE && t["status"] == "running")
             .unwrap();
         assert_eq!(task(&view, &leaf["parentId"])["parentId"], *root);
         assert!(writer.replace((leaf["id"].clone(), socket)).is_none());
@@ -587,6 +592,94 @@ fn verify_tree(source: &str) {
     eprintln!(
         "Verified nested {source}: host main.js changed from 17 to 42, three leaf processes, zero coordinator processes"
     );
+}
+
+/// A second owner message must get fresh project authority even when it
+/// continues the same conversation. Exercise actual split plans, not just
+/// a recursive root that decides to execute the entire task itself.
+#[test]
+#[ignore = "requires the packaged Codex executable"]
+fn two_turn_project_edits_in_standard_and_nested_sessions() {
+    for recursive in [false, true] {
+        let c = Case::new();
+        let name = format!("读写 {}.txt", uuid::Uuid::new_v4().simple());
+        let file = c.root.join(&name);
+        let mut session = Value::Null;
+        let mut previous = String::new();
+        assert!(!file.exists());
+        for mode in ["auto_review", "manual"] {
+            let mut request = c.request("完成项目任务", recursive);
+            request["sessionId"] = session.clone();
+            request["assistantInteraction"] = json!(true);
+            request["codexMode"] = json!(mode);
+            let root = send(&c.app, request.clone())["id"].take();
+            assert_eq!(c.app.dispatch(request)["ok"], false);
+            let (writer, socket) = if recursive {
+                open_tree(&c, "bundled", &root)
+            } else {
+                let (socket, input) = c.next();
+                native::assert_owner_input_request(&input);
+                (root.clone(), socket)
+            };
+            let live = c.snapshot();
+            let current = &task(&live, &root)["sessionId"];
+            assert!(current.is_string());
+            if session.is_null() {
+                session = current.clone();
+            } else {
+                assert_eq!(*current, session);
+            }
+            assert_eq!(task(&live, &writer)["codexMode"], mode);
+            let running = live["codexProcesses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["taskId"] == writer)
+                .unwrap();
+            assert_eq!(running["status"], "running");
+            assert!(running["pid"].is_number());
+            assert_eq!(running["projectRootCount"], 1);
+            assert_eq!(running["cliVersion"], crate::cli::codex_version());
+            let text = format!("内容 {}\n", uuid::Uuid::new_v4());
+            native::call(
+                socket,
+                MODEL,
+                "write",
+                "project_write",
+                json!({"path":name, "content":text}),
+            );
+            if mode == "manual" {
+                let approval = c.approval(&writer);
+                assert_eq!(approval["treeId"], root);
+                assert_eq!(approval["before"], previous);
+                assert_eq!(approval["after"], text);
+                assert_eq!(fs::read_to_string(&file).unwrap(), previous);
+                send(&c.app, review(&approval, true));
+                assert_eq!(c.app.dispatch(review(&approval, true))["ok"], false);
+            }
+            let (socket, result) = c.next();
+            assert!(native::output(&result, "write").contains(&name));
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            native::call(socket, MODEL, "read", "project_read", json!({"path":name}));
+            let (socket, result) = c.next();
+            assert_eq!(native::output(&result, "read"), text);
+            native::text(socket, "读写完成");
+            let done = if recursive {
+                close_tree(&c, &root)
+            } else {
+                c.finished(&root, "succeeded")
+            };
+            for process in done["codexProcesses"].as_array().unwrap() {
+                assert_eq!(process["exitCode"], 0);
+                assert!(process["endedAt"].is_number());
+                assert_eq!(
+                    task(&done, &process["taskId"])["phase"],
+                    if recursive { "leaf" } else { "standard" }
+                );
+            }
+            previous = text;
+        }
+    }
 }
 
 #[test]

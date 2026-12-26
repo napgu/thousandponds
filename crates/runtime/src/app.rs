@@ -204,11 +204,26 @@ pub fn browser_command_allowed(value: &Value) -> bool {
         return false;
     }
     if value["op"] == "pick_project" {
-        return value == &json!({"op":"pick_project"});
+        return value == &json!({"op":"pick_project"})
+            || (value.as_object().is_some_and(|v| v.len() == 2)
+                && value["previousProjectId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()));
     }
     matches!(
         Request::deserialize(value),
         Ok(Snapshot {}
+            | FetchModels { .. }
+            | SaveProvider(_)
+            | DeleteProvider { .. }
+            | ConnectStatus { .. }
+            | CancelConnect { .. }
+            | SaveConnect { .. }
+            | SetAutostart { .. }
+            | SubmitCli {
+                authorized: true,
+                ..
+            }
             | CreateAssistant { .. }
             | SetDeletable { .. }
             | DeleteAssistant { .. }
@@ -221,6 +236,16 @@ pub fn browser_command_allowed(value: &Value) -> bool {
                 assistant_interaction: Some(_),
                 full_access_confirmed: None,
                 authorized: true,
+                ..
+            }
+            | Submit {
+                codex_mode: Some(CodexMode::FullAccess),
+                assistant_interaction: Some(_),
+                full_access_confirmed: Some(true),
+                project_id: Some(_),
+                project_authorized: Some(true),
+                authorized: true,
+                preapproval: None,
                 ..
             }
             | Cancel { .. }
@@ -804,11 +829,21 @@ mod tests {
         assert!(browser_command_allowed(&send));
         send["codexMode"] = json!("full_access");
         send["fullAccessConfirmed"] = json!(true);
+        for allowed in [
+            json!({"op":"pick_project","previousProjectId":"x"}),
+            json!({"op":"submit_cli","assistantId":"a","backend":"codex","model":"m",
+                "prompt":"p","authorized":true,"apiKey":"test"}),
+            json!({"op":"delete_provider","id":"p"}),
+            json!({"op":"fetch_models","url":"u","protocol":"openai","apiKey":"test"}),
+            json!({"op":"set_autostart","enabled":true}),
+        ] {
+            assert!(browser_command_allowed(&allowed));
+        }
         for denied in [
             send,
             json!(["review_project", "q", true]),
             json!({"op":"snapshot","extra":null}),
-            json!({"op":"pick_project","previousProjectId":"x"}),
+            json!({"op":"pick_project","previousProjectId":null}),
             json!({"op":"pick_project","path":"/"}),
             json!({"op":"confirm_project_trust","projectId":"x","path":"/"}),
             json!({"op":"confirm_project_trust","projectId":null}),
@@ -817,12 +852,12 @@ mod tests {
             json!({"op":"submit","assistantId":"a","serviceId":"s","sessionId":null,
                 "prompt":"p","authorized":true}),
             json!({"op":"submit_cli","assistantId":"a","backend":"codex","model":"m",
-                "prompt":"p","authorized":true,"apiKey":"test"}),
+                "prompt":"p","authorized":false,"apiKey":"test"}),
             json!({"op":"configure","assistantId":"a","url":"u","model":"m",
                 "apiKey":"test","allowDelegation":false}),
-            json!({"op":"delete_provider","id":"p"}),
-            json!({"op":"fetch_models","url":"u","protocol":"openai","apiKey":"test"}),
-            json!({"op":"set_autostart","enabled":true}),
+            json!({"op":"delete_provider","id":"p","credential":"x"}),
+            json!({"op":"fetch_models","url":"u","protocol":"openai","apiKey":"test","redirect":"x"}),
+            json!({"op":"set_autostart","enabled":true,"args":"x"}),
             json!({"op":"answer_question","id":"q","answer":"a","approved":true}),
         ] {
             assert!(!browser_command_allowed(&denied));

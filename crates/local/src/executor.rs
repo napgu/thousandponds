@@ -1,10 +1,11 @@
+use crate::{native, policy};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 use thousandponds_runtime::{
-    app::{Autostart, Desktop, PreparedProjects, browser_command_allowed},
+    app::{Autostart, Desktop, PreparedProjects},
     local_ipc,
 };
 
@@ -21,8 +22,8 @@ impl Autostart for NoLogin {
 
 struct Executor {
     host: Desktop,
-    // Only the local console supplies paths. Resolve them now, revalidate
-    // the targets and check trust when the browser claims them once.
+    // Optional compatibility offer from the local console. The primary
+    // entry point has the operating system supply paths at selection time.
     selection: Mutex<Option<PreparedProjects>>,
 }
 
@@ -35,25 +36,48 @@ impl Executor {
         Ok(())
     }
 
+    fn pick(&self, previous: Option<&str>) -> Result<Option<Value>, String> {
+        if previous.is_none()
+            && let Some(paths) = self.selection.lock().map_err(|_| "无法选择项目。")?.take()
+        {
+            return self.host.claim_projects(paths).map(Some);
+        }
+        native::pick_projects()?
+            .map(|paths| match previous {
+                Some(id) => self.host.append_projects(id, &paths),
+                None => self.host.select_projects(&paths),
+            })
+            .transpose()
+    }
+
     fn dispatch(&self, request: Value) -> Value {
-        if !browser_command_allowed(&request) {
+        if !policy::allows(&request, false) {
             return json!({"ok": false, "error": "网页端不支持此操作或参数。"});
         }
+        let error = |msg: String| json!({"ok":false, "error":msg});
         if request["op"] == "pick_project" {
-            return match self.selection.lock().ok().and_then(|mut s| s.take()) {
-                Some(paths) => match self.host.claim_projects(paths) {
-                    Ok(project) => json!({"ok": true, "project": project}),
-                    Err(error) => json!({"ok": false, "error": error}),
-                },
-                None => {
-                    json!({"ok": false, "error": "请在本机执行端输入 project 加目录绝对路径，或用 --project 指定目录，再重新选择。"})
-                }
-            };
+            return self
+                .pick(request["previousProjectId"].as_str())
+                .map(|project| json!({"ok":true, "project": project}))
+                .unwrap_or_else(error);
+        }
+        if request["op"] == "start_connect" {
+            return self
+                .host
+                .start_connect(native::open_connect)
+                .unwrap_or_else(error);
+        }
+        if policy::full_access(&request) {
+            match native::confirm(policy::FULL_ACCESS_WARNING) {
+                Ok(true) => (),
+                Ok(false) => return error("已取消本次 Full Access，未提交任务。".into()),
+                Err(reason) => return error(reason),
+            }
         }
         let mut reply = self.host.dispatch(request);
         if let Some(snapshot) = reply.get_mut("snapshot") {
-            snapshot["cliTextSupported"] = json!(false);
-            snapshot["autostart"] = Value::Null;
+            let graphical = native::dialogs_available();
+            snapshot["webFeatures"] = policy::capabilities(false, graphical);
         }
         reply
     }

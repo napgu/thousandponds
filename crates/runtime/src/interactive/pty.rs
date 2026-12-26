@@ -174,6 +174,24 @@ struct Session {
     join: Option<thread::JoinHandle<Result<(), String>>>,
 }
 
+// portable-pty sets PSEUDOCONSOLE_INHERIT_CURSOR. A fresh ConPTY can block
+// ClosePseudoConsole waiting for the initial cursor report, even before a
+// browser connects. Only answer that first query, for our new empty screen.
+#[cfg(any(windows, test))]
+fn conpty_preamble(reader: &mut dyn Read, input: &SyncSender<Zeroizing<Vec<u8>>>) -> Vec<u8> {
+    const QUERY: &[u8] = b"\x1b[6n";
+    let mut prefix = Vec::with_capacity(QUERY.len());
+    let _ = reader.take(QUERY.len() as u64).read_to_end(&mut prefix);
+    if prefix == QUERY
+        && input
+            .try_send(Zeroizing::new(b"\x1b[1;1R".to_vec()))
+            .is_ok()
+    {
+        prefix.clear();
+    }
+    prefix
+}
+
 impl Session {
     fn start(cmd: CommandBuilder, size: PtySize) -> Result<Self, String> {
         let pair = native_pty_system().openpty(size).map_err(|_| START)?;
@@ -181,10 +199,21 @@ impl Session {
         let mut writer = pair.master.take_writer().map_err(|_| START)?;
         let output = Arc::new(Mutex::new(Output::new()));
         let buffer = output.clone();
+        let (input, rx) = mpsc::sync_channel::<Zeroizing<Vec<u8>>>(32);
+        #[cfg(windows)]
+        let handshake = input.clone();
         // Keep reading even when the browser stalls. ConPTY also needs a live
         // reader while the pseudoconsole is being closed.
         let drain = thread::Builder::new()
             .spawn(move || {
+                #[cfg(windows)]
+                {
+                    let prefix = conpty_preamble(&mut *reader, &handshake);
+                    drop(handshake);
+                    if let Ok(mut output) = buffer.lock() {
+                        output.push(&prefix);
+                    }
+                }
                 let mut buf = [0u8; 8192];
                 loop {
                     match reader.read(&mut buf) {
@@ -200,7 +229,6 @@ impl Session {
             })
             .map_err(|_| START)?;
         // A pasted block must never stall cancellation behind a blocked write.
-        let (input, rx) = mpsc::sync_channel::<Zeroizing<Vec<u8>>>(32);
         thread::Builder::new()
             .spawn(move || {
                 while let Ok(bytes) = rx.recv() {
@@ -298,6 +326,7 @@ impl Drop for Session {
 }
 
 fn helper(
+    exe: &Path,
     backend: &str,
     mode: &str,
     roots: Vec<(PathBuf, String)>,
@@ -314,13 +343,12 @@ fn helper(
         return Err("此工具仅支持一个启动目录，请只选择一个目录。".into());
     }
     check_with_bundle(backend, mode, &dir, &identity, bundled)?;
-    let exe = env::current_exe().map_err(|_| START)?;
-    let mut command = CommandBuilder::new(&exe);
+    let mut command = CommandBuilder::new(exe);
     command.env_clear();
     command.cwd(exe.parent().ok_or(START)?);
     command.args(["--native-tui", backend, mode]);
     command.arg(&dir);
-    let mut filtered = std::process::Command::new(&exe);
+    let mut filtered = std::process::Command::new(exe);
     #[cfg(windows)]
     super::windows_helper_environment(&mut filtered, backend, mode)?;
     #[cfg(unix)]
@@ -389,7 +417,8 @@ impl Terminals {
                     CodexSource::Bundled => Some(bundled.ok_or("内置 Codex 不可用。")?),
                     CodexSource::Local => None,
                 };
-                let cmd = helper(&backend, &mode, roots, bundle, codex_mode)?;
+                let exe = env::current_exe().map_err(|_| START)?;
+                let cmd = helper(&exe, &backend, &mode, roots, bundle, codex_mode)?;
                 let mut all = self.sessions.lock().map_err(|_| CLOSED)?;
                 if all.len() >= LIMIT {
                     all.retain(|_, s| !s.done());
@@ -457,6 +486,94 @@ impl Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a disposable Windows desktop after the native picker test"]
+    fn tauri_gui_conpty_confirmation_and_cancel() {
+        // Use the actual Windows-subsystem binary. The helper's update lock
+        // requires the app directory initialized by the preceding picker test.
+        let gui = PathBuf::from(env::var_os("PONDS_GUI_BINARY").unwrap());
+        assert!(gui.is_absolute() && gui.is_file());
+        let bundle = gui.parent().unwrap().join("codex-agent/codex.exe");
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("项目 ConPTY");
+        let profile = temp.path().join("empty");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&profile).unwrap();
+        let root = crate::project::directory(&project).unwrap();
+        let mut cmd = helper(&gui, "codex", "login", vec![root], Some(&bundle), None).unwrap();
+        cmd.env("HOME", temp.path());
+        cmd.env("CODEX_HOME", &profile);
+        let mut session = Session::start(cmd, size(160, 32).unwrap()).unwrap();
+        let wait_for = |needle: &str| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let bytes: Vec<u8> = session
+                    .output
+                    .lock()
+                    .unwrap()
+                    .bytes
+                    .iter()
+                    .copied()
+                    .collect();
+                let text = String::from_utf8_lossy(&bytes);
+                if text.contains(needle) {
+                    return text.into_owned();
+                }
+                assert!(
+                    !session.done() && Instant::now() < deadline,
+                    "Tauri helper did not display {needle:?}: {text:?}"
+                );
+                thread::sleep(Duration::from_millis(40));
+            }
+        };
+        let prompt = wait_for("其他输入取消");
+        assert!(
+            prompt.contains("内置") && prompt.contains("yes") && prompt.contains("项目 ConPTY")
+        );
+        // Decline before the vendor CLI could read a profile or connect.
+        session
+            .input
+            .try_send(Zeroizing::new(b"no\r".to_vec()))
+            .unwrap();
+        assert!(wait_for("按回车关闭").contains("已取消本次启动"));
+        session
+            .input
+            .try_send(Zeroizing::new(b"\r".to_vec()))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !session.done() {
+            assert!(Instant::now() < deadline, "Tauri helper did not exit");
+            thread::sleep(Duration::from_millis(40));
+        }
+        session.close().unwrap();
+        assert!(session.output.lock().unwrap().exited);
+        assert_eq!(std::fs::read_dir(&profile).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn conpty_answers_fragmented_initial_cursor_query_once() {
+        let mut reader = b"\x1b[".as_slice().chain(b"6nscreen\x1b[6n".as_slice());
+        let (input, rx) = mpsc::sync_channel(1);
+        assert!(conpty_preamble(&mut reader, &input).is_empty());
+        assert_eq!(rx.try_recv().unwrap().as_slice(), b"\x1b[1;1R");
+        let mut screen = Vec::new();
+        reader.read_to_end(&mut screen).unwrap();
+        assert_eq!(screen, b"screen\x1b[6n");
+    }
+
+    #[test]
+    fn conpty_passes_through_nonmatching_or_incomplete_preambles() {
+        let (input, rx) = mpsc::sync_channel(1);
+        for raw in [b"\x1b[5n".as_slice(), b"\x1b[", b"hi\x1b[6n", b""] {
+            let mut reader = raw;
+            let mut screen = conpty_preamble(&mut reader, &input);
+            reader.read_to_end(&mut screen).unwrap();
+            assert_eq!(screen, raw);
+            assert!(rx.try_recv().is_err());
+        }
+    }
 
     #[test]
     fn only_explicitly_authorized_native_terminals_and_matching_presets() {

@@ -48,7 +48,7 @@ type Output = {ok: true, data: string, nextCursor: number, exited: boolean, trun
 
 ### 原进程回归
 
-本机发行目录须含 `thousandponds-web`、`thousandponds-executor` 和完整的 `codex-agent`。在一次性账户中运行 `python3 -IB scripts/test_native_pty.py target/debug`。该脚本通过实际网页 HTTP 接口连接执行端，启动真实 Codex 进程。保留登录模式使用临时 CODEX_HOME 和本机模拟 Responses 供应商。仅对该临时测试选择 Full Access，原版 Codex 连续两轮执行限定命令，核验实际工作目录、随机文件的创建、修改和读回。独立 API 模式测试隐藏输入和启动后取消。测试不使用真实登录、付费账户或生产网关。
+本机发行目录须含 `thousandponds-web`、`thousandponds-executor` 和完整的 `codex-agent`。在一次性账户中运行 `python3 -IB scripts/test_native_pty.py target/debug`。该脚本通过实际网页 HTTP 接口连接执行端，启动真实 Codex 进程。保留登录模式使用临时 CODEX_HOME 和本机模拟 Responses 供应商。原版 Codex 连续两轮执行限定命令，核验实际工作目录、随机文件的创建、修改和读回。默认使用自动审核和真实工作区沙箱。追加 `--preset manual` 可复核手动模式。在一次性测试主机上可显式选择 `--preset full_access`，这项测试不验证系统沙箱。独立 API 模式测试隐藏输入和启动后取消。测试不使用真实登录、付费账户或生产网关。
 
 ## 助手会话
 

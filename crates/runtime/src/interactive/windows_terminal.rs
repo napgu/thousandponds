@@ -35,18 +35,24 @@ const JOB: &str = "无法跟踪本次终端子进程。";
 const CLEANUP: &str = "未能确认本次终端子进程已结束，请检查后再运行。";
 static STOP: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn allocate_console() -> Result<(), String> {
-    // A GUI process can inherit redirected standard handles with STARTF_USESTDHANDLES.
-    // Detach from any caller's console and explicitly bind all three to the new one.
+pub(super) fn prepare_console(pty: bool) -> Result<(), String> {
+    // portable-pty starts a ConPTY client with STARTF_USESTDHANDLES and
+    // INVALID_HANDLE_VALUE on all three streams. Bind to the existing console
+    // devices, never to the parent (which may be the user's real shell).
+    // Only a separate desktop terminal should allocate a new console.
     // SAFETY: Called only at startup of the single-purpose terminal helper. Both
     // device names are fixed NUL-terminated UTF-16. Successful standard handles
     // are owned by the process for the remainder of its lifetime.
     unsafe {
-        if (GetConsoleCP() != 0 && FreeConsole() == 0)
-            || AllocConsole() == 0
-            || SetConsoleCP(65001) == 0
-            || SetConsoleOutputCP(65001) == 0
-        {
+        if pty {
+            let mut client = 0;
+            if GetConsoleProcessList(&mut client, 1) != 1 || client != std::process::id() {
+                return Err(TTY.into());
+            }
+        } else if (GetConsoleCP() != 0 && FreeConsole() == 0) || AllocConsole() == 0 {
+            return Err(TTY.into());
+        }
+        if SetConsoleCP(65001) == 0 || SetConsoleOutputCP(65001) == 0 {
             return Err(TTY.into());
         }
         for (stream, device) in [
@@ -349,7 +355,7 @@ mod tests {
         match env::var(PROBE).as_deref() {
             Ok("console") => {
                 assert!(Terminal::open().is_err());
-                allocate_console().unwrap();
+                prepare_console(false).unwrap();
                 assert!(
                     io::stdin().is_terminal()
                         && io::stdout().is_terminal()
@@ -372,11 +378,38 @@ mod tests {
                 std::process::exit(73);
             }
             Ok("inherited") => {
+                // This console already belongs to the parent. A PTY marker
+                // must not cause any rebinding or code page changes here.
+                assert!(prepare_console(true).is_err());
                 assert!(
                     io::stdin().is_terminal()
                         && io::stdout().is_terminal()
                         && io::stderr().is_terminal()
                 );
+            }
+            Ok("rebind") => {
+                // With no attached console we must not attach to the parent
+                // process, or open a new window behind the browser's back.
+                if unsafe { GetConsoleCP() } != 0 {
+                    assert_ne!(unsafe { FreeConsole() }, 0);
+                }
+                assert!(prepare_console(true).is_err());
+                assert_eq!(unsafe { GetConsoleCP() }, 0);
+                assert_ne!(unsafe { AllocConsole() }, 0);
+                let window = unsafe { GetConsoleWindow() };
+                for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                    assert_ne!(unsafe { SetStdHandle(stream, INVALID_HANDLE_VALUE) }, 0);
+                }
+                assert!(Terminal::open().is_err());
+                prepare_console(true).unwrap();
+                assert_eq!(unsafe { GetConsoleWindow() }, window);
+                assert!(
+                    io::stdin().is_terminal()
+                        && io::stdout().is_terminal()
+                        && io::stderr().is_terminal()
+                );
+                drop(Terminal::open().unwrap());
+                std::process::exit(73);
             }
             Ok("wait") => thread::sleep(Duration::from_secs(15)),
             _ => {}
@@ -403,6 +436,14 @@ mod tests {
     fn replace_redirection_and_close_the_job_after_normal_exit() {
         let job = Job::new().unwrap();
         let mut child = job.spawn(&mut fixture("console")).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(73));
+        job.finish().unwrap();
+    }
+
+    #[test]
+    fn only_rebind_invalid_handles_in_a_private_existing_console() {
+        let job = Job::new().unwrap();
+        let mut child = job.spawn(&mut fixture("rebind")).unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(73));
         job.finish().unwrap();
     }

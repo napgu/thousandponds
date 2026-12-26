@@ -2,8 +2,9 @@
 
 Run with a disposable account on Windows. Supply a built local distribution
 directory containing both executables and codex-agent. Only the Responses
-upstream is synthetic. The fixture selects Full Access only for two fixed commands guarded by the
-random temporary cwd. Never use a personal Codex home or real credentials.
+upstream is synthetic. The two fixed commands guard the random temporary cwd.
+The default uses the actual workspace sandbox. Full Access requires an explicit
+test flag. Never use a personal Codex home or real credentials.
 """
 import argparse
 import base64
@@ -149,14 +150,23 @@ class Owner:
         raise AssertionError("no pending project")
 
 
+PRESETS = {
+    "auto_review": "自动审核",
+    "manual": "由本人审批额外权限",
+    "full_access": "Full Access",
+}
+
+
 class Terminal:
-    def __init__(self, owner, project, mode):
+    def __init__(self, owner, project, mode, preset="manual"):
         self.owner, self.cursor, self.raw = owner, 0, bytearray()
         self.exited = False
+        permission = {"codexMode": preset}
+        if preset == "full_access":
+            permission["fullAccessConfirmed"] = True
         self.id = owner.command("terminal_open", projectId=project["id"], backend="codex",
                                 source="bundled", mode=mode, authorized=True, cols=130, rows=40,
-                                **({"codexMode": "manual"} if mode == "api" else
-                                   {"codexMode": "full_access", "fullAccessConfirmed": True}))["sessionId"]
+                                **permission)["sessionId"]
 
     def send(self, data):
         self.owner.command("terminal_write", sessionId=self.id,
@@ -192,7 +202,7 @@ class Terminal:
         assert not self.owner.post("commands", {"op": "terminal_read", "sessionId": self.id, "cursor": 0})["ok"]
 
 
-def run(root, tmp, upstream):
+def run(root, tmp, upstream, preset, browser):
     config, first, second = tmp / "config", tmp / "甲 folder", tmp / "乙 folder"
     for directory in (config, first, second):
         directory.mkdir()
@@ -229,15 +239,29 @@ api_key_model_discovery = false
             assert executor.poll() is None and time.monotonic() < deadline
             time.sleep(.05)
         with process(root, "thousandponds-web", env, *args) as web:
+            if browser:
+                # Pass the single-use URL on stdin only. No fixture hooks,
+                # bearer tokens or direct IPC calls in the browser test.
+                ticket = web.stdout.readline().decode().strip()
+                assert ticket.startswith("http://127.0.0.1:") and "/#ticket=" in ticket
+                driver = Path(__file__).resolve().parents[1] / "desktop/tests/native-pty.mjs"
+                subprocess.run(["node", driver], input=json.dumps({
+                    "ticket": ticket, "prompts": PROMPTS, "replies": REPLIES, "version": VERSION,
+                }).encode(), check=True, timeout=180)
+                assert upstream.calls == [0, 1]
+                assert (first / FILE).read_text() == CONTENTS[1]
+                assert not (second / FILE).exists() and not (config / "auth.json").exists()
+                print("Browser + xterm + executor + Codex", VERSION, "verified two roots, sandboxed writes and close")
+                return
             owner = Owner(web)
             project = owner.pick()
             assert len(project["paths"]) == 2
             assert project["directoryAccess"] == [
                 dict(path=path, enter=True, list=True, create=True) for path in project["paths"]
             ]
-            login = Terminal(owner, project, "login")
+            login = Terminal(owner, project, "login", preset)
             text = login.wait("其他输入取消")
-            assert "甲 folder" in text and "乙 folder" in text and "Full Access" in text
+            assert "甲 folder" in text and "乙 folder" in text and PRESETS[preset] in text
             login.send(b"yes\r")
             text = login.wait("Ask Codex")
             assert VERSION in text
@@ -275,7 +299,7 @@ api_key_model_discovery = false
             assert (first / FILE).read_text() == CONTENTS[1]
             assert not (second / FILE).exists()
             assert not owner.command("snapshot")["snapshot"]["tasks"]
-            print("Web + executor + Codex", VERSION, "verified two PTYs, isolated API, resize, two turns, cwd, file creation, edit, readback, close")
+            print("Web + executor + Codex", VERSION, preset, "verified two PTYs, isolated API, resize, two turns, cwd, file creation, edit, readback, close")
 
 
 def main():
@@ -283,13 +307,17 @@ def main():
         raise SystemExit("assertions required")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("distribution", type=Path)
+    parser.add_argument("--preset", choices=PRESETS, default="auto_review")
+    parser.add_argument("--browser", action="store_true", help="requires the Web UI with inline terminal support")
     args = parser.parse_args()
+    if args.browser and args.preset != "auto_review":
+        parser.error("--browser tests the default automatic review preset only")
     with tempfile.TemporaryDirectory() as folder, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
         server.calls = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            run(args.distribution.resolve(strict=True), Path(folder).resolve(), server)
+            run(args.distribution.resolve(strict=True), Path(folder).resolve(), server, args.preset, args.browser)
         finally:
             server.shutdown()
             thread.join()

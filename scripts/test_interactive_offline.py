@@ -57,7 +57,7 @@ def sandbox():
             raise SystemExit(f"Expected an installed binary for {name}")
         command.extend(["--ro-bind", str(file), "/tools/" + name])
     subprocess.run(command + ["/usr/bin/python3", "-I", "-B", "-u", "/probe.py", "--isolated"],
-                   check=True, timeout=120)
+                   check=True, timeout=180)
 
 
 def tls():
@@ -192,7 +192,13 @@ def exercise(tool, mode, server):
             pump(4, "隐藏输入")
             assert not termios.tcgetattr(fd)[3] & termios.ECHO
             os.write(fd, server.key.encode() + b"\r")
-        pump(4)
+        # Cold native startup can take longer than four seconds. OpenCode
+        # paints its composer before the standalone server accepts input.
+        if mode == "api" and tool != "claude":
+            pump(20, "Ask")
+            pump(3 if tool == "opencode" else 1)
+        else:
+            pump(9 if tool == "claude" else 5)
         assert foreground, f"{tool} {mode} no foreground CLI"
         if tool == "claude" and mode == "login":
             # Fresh login may fail fast offline. Require actual native network failure evidence.
@@ -207,10 +213,10 @@ def exercise(tool, mode, server):
             assert b"Ask" in text and MODEL.encode() in text
             assert not any(w in text.lower() for w in (b"permission required", b"trust this", b"approval required"))
             os.write(fd, PROMPT.encode())
-            pump(2, PROMPT)
-            pump(0.4)
+            pump(5, PROMPT)
+            pump(1.25)
             os.write(fd, b"\r")
-            pump(8, REPLY)
+            pump(20, REPLY)
             pump(1.0)
             assert False in server.calls
         else:

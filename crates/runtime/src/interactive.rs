@@ -432,7 +432,7 @@ impl Launch {
 pub fn terminal_main(args: Vec<OsString>) -> i32 {
     let pty = env::var_os(PTY_SETTINGS);
     #[cfg(windows)]
-    if pty.is_none() && terminal::allocate_console().is_err() {
+    if terminal::prepare_console(pty.is_some()).is_err() {
         return 2;
     }
     if !std::io::stdin().is_terminal()

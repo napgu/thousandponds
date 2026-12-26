@@ -92,10 +92,16 @@ jobs:
       - name: Build the local Web and executor binaries
         run: cargo build --locked -p thousandponds-local
       - name: Verify bundled CLI with a disposable profile, owner Web session and PTY
-        run: python -IB scripts/test_native_pty.py target/debug
+        run: python -IB scripts/test_native_pty.py target/debug --preset full_access
       - name: Select and append projects through WebView2 and the native Windows folder picker
         if: runner.os == 'Windows'
         run: node desktop/tests/windows-picker.mjs
+      - name: Verify the GUI helper receives a private ConPTY and can be cancelled
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        env:
+          PONDS_GUI_BINARY: ${{ github.workspace }}/target/debug/thousandponds.exe
+        run: cargo test --locked -p thousandponds-runtime --features local-ipc --lib interactive::pty::tests::tauri_gui_conpty_confirmation_and_cancel -- --ignored --exact --nocapture
       - name: Stage the pinned local Codex distribution on disposable Windows
         if: runner.os == 'Windows'
         run: python -IB scripts/windows_cli_fixture.py --codex-only
@@ -123,6 +129,8 @@ jobs:
             echo "User namespaces restricted. Verify project edits and sandbox preflight."
           else
             export PONDS_REQUIRE_PROJECT_COMMANDS=1
+            python3 -IB scripts/test_native_pty.py target/debug --preset auto_review
+            python3 -IB scripts/test_native_pty.py target/debug --preset manual
           fi
           cargo test --locked -p thousandponds-runtime --lib agent::tests:: -- --ignored --test-threads=1 --nocapture
           cargo test --locked -p thousandponds-runtime --lib cli::tests::codex_sources_and_one_time_authorization -- --ignored --exact

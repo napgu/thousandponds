@@ -113,7 +113,7 @@ class PreviewBuild(unittest.TestCase):
             header = (elf(False) + b"__TAURI_BUNDLE_TYPE_VAR_APP" +
                       f"ThousandPonds-AppImage-v1:{self.version}\0".encode())
         return b"\0".join([header, release.APP_ID.encode(), b"ThousandPonds-Updater",
-                           *(value.encode() for value in common.keys().values())])
+                           release.DOWNLOAD.encode(), *(value.encode() for value in common.keys().values())])
 
     def invoke(self, command):
         argv = ["preview_build.py", command, "--version", self.version, "--source", SOURCE,

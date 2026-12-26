@@ -1,0 +1,275 @@
+// Use the released Web transport and real xterm.js, worker, QEMU and guest.
+// web_fixture supplies only a synthetic provider and an in-memory vault.
+import { randomUUID } from 'node:crypto'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, type APIResponse, type Locator, type Page } from '@playwright/test'
+import type { Environment, Snapshot } from '../src/ipc'
+import { choose, combo, expectOptions } from './choices'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+type Click = (target: Locator, op: string) => Promise<{ id: string }>
+type Auth = (data: object, headers?: Record<string, string>) => Promise<APIResponse>
+
+export async function bindGuest(page: Page, click: Click, name: string, shell = false) {
+  await button(page, '添加水系').click()
+  await page.getByLabel('助手名称').fill(name)
+  const { id: assistantId } = await click(button(page, '创建助手'), 'create_assistant')
+  await button(page, '助手设置').click()
+  await button(page, '专属环境').click()
+  const dialog = page.getByRole('dialog', { name: '专属环境' })
+  const create = button(page, '创建专属环境')
+  await expect(create).toBeDisabled()
+  if (shell) await choose(combo(dialog, '镜像模板'), /仅 Shell/)
+  await choose(combo(dialog, '虚拟化后端'), /TCG/)
+  await dialog.getByLabel('虚拟 CPU').fill('1')
+  await dialog.getByLabel('内存 MiB').fill('1536')
+  await dialog.getByLabel('磁盘 GiB').fill('1')
+  await dialog.getByRole('checkbox', { name: /我同意为此助手/ }).check()
+  await expect(create).toBeDisabled()
+  await dialog.getByRole('checkbox', { name: /仅做可信测试/ }).check()
+  const { id } = await click(create, 'create_environment')
+  await expect(dialog.getByRole('region', { name: '环境状态' })).toContainText(id)
+  await expect(dialog).toContainText('1536 MiB')
+  return { assistantId, id }
+}
+
+export async function deleteGuest(page: Page, id: string, click: Click) {
+  await page.getByText('删除专属环境', { exact: true }).click()
+  const input = page.getByLabel(/输入完整环境编号/)
+  const confirm = button(page, '确认删除环境')
+  await input.fill(id.slice(0, -1))
+  await expect(confirm).toBeDisabled()
+  await input.fill(id)
+  await expect(confirm).toBeDisabled()
+  await page.getByRole('checkbox', { name: /永久删除此环境/ }).check()
+  await click(confirm, 'delete_environment')
+  await expect(page.getByRole('dialog')).toBeHidden()
+}
+
+export async function exerciseGuests(
+  page: Page, command: Auth, click: Click, root: string, data: string,
+  reconnect: (fresh: Page) => Promise<Auth>,
+) {
+  const random = randomUUID().slice(0, 12)
+  const filename = 'probe-' + random + '.txt'
+  const sentinel = join(root, 'host-' + random)
+  writeFileSync(sentinel, 'host:' + random, { flag: 'wx' })
+  const snapshot = async (): Promise<Snapshot> => {
+    const reply = await (await command({ op: 'snapshot' })).json()
+    expect(reply.ok).toBe(true)
+    return reply.snapshot
+  }
+  const env = async (id: string) => (await snapshot()).environments!.find(e => e.id === id)!
+  async function ready(id: string) {
+    await expect.poll(async () => (await env(id)).state, { timeout: 245_000 }).not.toBe('starting')
+    const view = await env(id)
+    expect(view.state, view.error ?? '环境启动失败').toBe('running')
+    expect(view.pid).toBeGreaterThan(1)
+    return view
+  }
+  async function refused(request: object) {
+    const reply = await (await command(request)).json()
+    expect(reply.ok).toBe(false)
+  }
+  const open = async (name: string) => {
+    await button(page, name).click()
+    await button(page, '管理专属环境').click()
+  }
+  const close = async () => {
+    await button(page, '关闭').click()
+    await expect(page.getByRole('dialog')).toBeHidden()
+  }
+  const start = async () => {
+    await click(button(page, '启动环境'), 'start_environment')
+    await close()
+  }
+  const stop = async () => {
+    await click(button(page, '停止环境'), 'stop_environment')
+    await expect(button(page, '启动环境')).toBeVisible()
+  }
+  const checkText = async (id: string, path: string, content: string) => {
+    const req = { op: 'export_environment', environmentId: id, path, authorized: true }
+    expect(await (await command(req)).json()).toEqual({ ok: true, content })
+  }
+  await expect(button(page, '添加水系')).toBeVisible()
+  const a = await bindGuest(page, click, '甲潭')
+  await start()
+  const b = await bindGuest(page, click, '乙潭')
+  await start()
+  expect(a.id).not.toBe(b.id)
+  const reserve = await bindGuest(page, click, '备用潭', true)
+  await button(page, '启动环境').click()
+  await expect(page.getByRole('alert')).toContainText('最多运行两个环境')
+  await deleteGuest(page, reserve.id, click)
+  const [first, second] = await Promise.all([ready(a.id), ready(b.id)])
+  expect(first.pid).not.toBe(second.pid)
+  const send = { op: 'submit', assistantId: a.assistantId, sessionId: null, prompt: 'should not start',
+    authorized: true, serviceId: (await snapshot()).assistants.find(owner => owner.id === a.assistantId)!.serviceId,
+    codexMode: 'manual', assistantInteraction: true }
+  await refused(send)
+  await refused({ ...send, environmentId: b.id })
+  await refused({ ...send, environmentId: a.id, projectId: b.id, projectAuthorized: true })
+  await refused({ op: 'terminal_open', backend: 'shell', source: 'local', mode: 'login', authorized: true,
+    environmentId: a.id, assistantId: b.assistantId, projectId: a.id, cols: 80, rows: 24 })
+  const read = { op: 'export_environment', environmentId: a.id, authorized: true }
+  for (const path of ['/etc/passwd', '../host', '../' + b.id + '/workspace.raw']) await refused({ ...read, path })
+  await refused({ ...read, path: filename, authorized: false })
+  await open('甲潭')
+  await page.getByText('导入或导出文本文件', { exact: true }).click()
+  await page.getByLabel('环境内相对路径').fill('owner.txt')
+  await page.getByLabel('导入内容').fill('first-' + random)
+  await click(button(page, '确认导入'), 'import_environment')
+  await expect(page.getByText('已导入 /workspace/owner.txt')).toBeVisible()
+  await refused({ op: 'import_environment', environmentId: a.id, authorized: true, path: 'owner.txt', content: 'overwritten' })
+  await page.getByRole('radio', { name: '导出到网页' }).check()
+  await page.getByLabel('环境内相对路径').fill('owner.txt')
+  await click(button(page, '确认导出到网页'), 'export_environment')
+  await expect(page.getByLabel('导出内容')).toHaveValue('first-' + random)
+  await close()
+  await refused({ ...read, environmentId: b.id, path: 'owner.txt' })
+
+  async function shell(target: Environment, value: string) {
+    await button(page, '交互式 CLI · 专属环境').click()
+    await expect(page.getByRole('dialog')).toContainText(target.id)
+    await expect(page.getByRole('radio', { name: '保留登录' })).toHaveCount(0)
+    await page.getByRole('checkbox', { name: /授权本次在专属环境/ }).check()
+    await click(button(page, '打开网页终端'), 'terminal_open')
+    const terminal = page.locator('.xterm-rows')
+    await expect(page.getByRole('status').filter({ hasText: '已连接' })).toBeVisible()
+    const line = async (input: string, output: string) => {
+      const keys = page.getByLabel('原版终端输入')
+      await keys.focus()
+      await page.keyboard.insertText(input)
+      await page.keyboard.press('Enter')
+      await expect(terminal).toContainText(output, { timeout: 125_000 })
+    }
+    await line('pwd; id -u; uname -s; codex --version', 'codex-cli 0.180.0')
+    await expect(terminal).toContainText('/workspace')
+    await expect(terminal).toContainText('1000')
+    await expect(terminal).toContainText('Linux')
+    // Distinct output cannot be satisfied by command echo or a mock terminal.
+    await line("test ! -e owner.txt && printf '%s' " + value + " >owner.txt && printf 'file-%s' created", 'file-created')
+    await line("test -z \"$SSH_AUTH_SOCK$OPENAI_API_KEY$PONDS_TOKEN\" && test ! -e /var/run/docker.sock && printf 'clean-%s' login", 'clean-login')
+    await line("test \"$(ls /sys/class/net)\" = lo && printf 'isolated-%s' network", 'isolated-network')
+    if (process.platform === 'linux') {
+      await line("test ! -e '" + sentinel.replaceAll("'", "'\\''") + "' && printf 'isolated-%s' host", 'isolated-host')
+      await line("ln -s /etc/passwd outside.txt && printf 'created-%s' link", 'created-link')
+      await refused({ ...read, environmentId: target.id, path: 'outside.txt' })
+    }
+    await button(page, '结束终端').click()
+    await click(button(page, '确认结束'), 'terminal_close')
+    await expect(page.getByRole('dialog')).toBeHidden()
+  }
+  await button(page, '乙潭').click()
+  await shell(second, 'second-' + random)
+  await checkText(b.id, 'owner.txt', 'second-' + random)
+  await checkText(a.id, 'owner.txt', 'first-' + random)
+  await button(page, '甲潭').click()
+  await expectOptions(combo(page, '执行方式'), [/内置 Codex/])
+  const submit = async (prompt: string) => {
+    await page.getByLabel('任务文本').fill(prompt)
+    await button(page, '选择项目').click()
+    await expect(page.locator('.project-path')).toContainText('/workspace')
+    await expect(button(page, '添加目录')).toHaveCount(0)
+    await button(page, '发送').click()
+    await expect(page.getByRole('dialog', { name: '授权本次项目任务' })).toContainText(a.id)
+    await page.getByRole('checkbox', { name: /我有权共享项目/ }).check()
+    const { id } = await click(button(page, '授权并发送'), 'submit')
+    await expect(page.getByRole('dialog')).toBeHidden()
+    return id
+  }
+  async function finished(id: string, result: string) {
+    const current = async () => (await snapshot()).tasks.find(t => t.id === id)!
+    await expect.poll(async () => (await current()).status, { timeout: 125_000 }).not.toMatch(/^(running|queued|waiting)$/)
+    expect(await current()).toMatchObject({ status: 'succeeded', result: expect.stringContaining(result), environmentId: a.id })
+    await expect(page.locator('.history')).toContainText(result)
+  }
+  await choose(combo(page, 'Codex 审批模式'), '手动审批')
+  const write = await submit('VM WRITE ' + filename + ' ' + random)
+  const requests = () => page.locator('.project-requests').getByRole('button').first()
+  await expect(requests()).toBeVisible({ timeout: 125_000 })
+  const before = (await snapshot()).projectApprovals![0]
+  await refused({ ...read, path: filename })
+  const context = page.context()
+  await page.close()
+  page = await context.newPage()
+  command = await reconnect(page)
+  expect((await snapshot()).projectApprovals![0].id).toBe(before.id)
+  await button(page, '甲潭').click()
+  async function approve() {
+    await requests().click({ timeout: 125_000 })
+    await expect(page.getByRole('dialog')).toContainText(a.id)
+    await click(button(page, '仅批准这一次'), 'review_project')
+  }
+  await approve()
+  await finished(write, 'VM OK')
+  await checkText(a.id, filename, random)
+  await refused({ ...read, environmentId: b.id, path: filename })
+  const record = (await snapshot()).codexProcesses.find(p => p.taskId === write)
+  expect(record).toMatchObject({ environmentId: a.id, source: 'bundled', pid: expect.any(Number) })
+  const run = await submit('VM RUN pwd')
+  await approve()
+  await finished(run, '/workspace')
+  await open('甲潭')
+  await stop()
+  await close()
+  await refused({ ...send, environmentId: a.id })
+  await expect(button(page, '发送')).toBeDisabled()
+  await checkText(b.id, 'owner.txt', 'second-' + random)
+  if (process.env.THOUSANDPONDS_VM_LOCAL_CODEX) {
+    await button(page, '全局设置').click()
+    await choose(combo(page, '助手 Codex 来源'), /本机 Codex/)
+    await expect(page.getByRole('dialog')).toBeHidden()
+  }
+  await open('甲潭')
+  await start()
+  const restarted = await ready(a.id)
+  expect(restarted.pid).not.toBe(first.pid)
+  await checkText(a.id, filename, random)
+  const loaded = await submit('VM READ ' + filename)
+  await finished(loaded, 'VM OK ' + random)
+  if (process.env.THOUSANDPONDS_VM_LOCAL_CODEX) {
+    expect((await snapshot()).codexProcesses.find(p => p.taskId === loaded)?.source).toBe('local')
+  }
+  await button(page, '新会话').click()
+  await page.getByRole('checkbox', { name: '递归委派' }).check()
+  const recursive = await submit('VM RECURSIVE leaf.txt ' + random)
+  await approve()
+  await finished(recursive, 'VM SUMMARY')
+  const leaves = (await snapshot()).tasks.filter(t => t.parentId === recursive)
+  expect(leaves.length).toBeGreaterThan(0)
+  expect(leaves.every(t => t.environmentId === a.id)).toBe(true)
+  await checkText(a.id, 'leaf.txt', random)
+  await button(page, '新会话').click()
+  const waiting = await submit('VM WAIT')
+  await expect.poll(async () => (await snapshot()).codexProcesses.find(p => p.taskId === waiting)?.status, { timeout: 30_000 }).toBe('running')
+  await click(button(page, '取消任务'), 'cancel')
+  await expect.poll(async () => (await snapshot()).codexProcesses.find(p => p.taskId === waiting)?.endedAt, { timeout: 60_000 }).not.toBeNull()
+  if (process.platform === 'linux') {
+    // Only terminate the VM proven to be this fixture's own unique machine.
+    const pid = restarted.pid!
+    expect(realpathSync('/proc/' + pid + '/cwd')).toBe(realpathSync(join(data, 'environments-v1', a.id)))
+    process.kill(pid, 'SIGKILL')
+    await expect.poll(async () => (await env(a.id)).state).toBe('error')
+    await refused({ ...send, environmentId: a.id })
+    await open('甲潭')
+    await start()
+    await ready(a.id)
+    await checkText(a.id, filename, random)
+  }
+  await open('甲潭')
+  await stop()
+  await deleteGuest(page, a.id, click)
+  await expect(page.locator('.compose')).toContainText('执行环境已变更')
+  await refused({ ...read, path: filename })
+  expect(readFileSync(sentinel, 'utf8')).toBe('host:' + random)
+  await checkText(b.id, 'owner.txt', 'second-' + random)
+  await open('乙潭')
+  await stop()
+  await deleteGuest(page, b.id, click)
+  const last = await snapshot()
+  expect(last.environments).toEqual([])
+  expect(last.trustedProjects).toEqual([])
+  expect(JSON.stringify(last)).not.toContain('web-fixture-only-credential')
+}

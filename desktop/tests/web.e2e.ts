@@ -554,3 +554,68 @@ if (legacy) {
     expect(check()).toBe(syntheticRef)
   })
 }
+
+if (process.env.PONDS_VM_E2E === '1') {
+  test('QEMU 专属环境 · 真实双机、原版 Codex、审批恢复、隔离和持久化', async ({ page, services: { root, run, profile } }) => {
+    test.setTimeout(20 * 60_000)
+    const { exerciseGuests } = await import('./pond-environments')
+    const data = join(profile, 'local-v1')
+    const offline = run(fixture, profile)
+    const server = run(web, '--data-dir', data)
+    const command = await login(page, await server.link())
+    await exerciseGuests(page, command, clickCommand, root, data, async fresh => login(fresh, await server.link(true)))
+    await offline.stop()
+    await server.stop()
+  })
+}
+
+if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
+  test('停止的专属环境跨后台重启保留绑定，拒绝本机任务、越权转移和未确认的删除', async ({ page, services: { run, profile } }) => {
+    const { bindGuest, deleteGuest } = await import('./pond-environments')
+    const data = join(profile, 'local-v1')
+    const offline = run(fixture, profile)
+    const server = run(web, '--data-dir', data)
+    const command = await login(page, await server.link())
+    const { id, assistantId } = await bindGuest(page, clickCommand, '独立潭')
+    const first = (await (await command(snapshot)).json()).snapshot
+    const env = { environmentId: id }
+    const submit = { op: 'submit', assistantId, authorized: true, serviceId: first.assistants[0].serviceId,
+      prompt: '拒绝宿主回退', sessionId: null, codexMode: 'manual', assistantInteraction: true }
+    for (const body of [
+      submit, { ...submit, ...env }, { ...submit, environmentId: null },
+      { op: 'export_environment', ...env, authorized: true, path: '../thousandponds.sqlite3' },
+      { op: 'import_environment', ...env, authorized: true, path: 'file.txt', content: 'never' },
+      { op: 'start_environment', ...env, executable: 'untrusted' },
+      { op: 'terminal_open', ...env, backend: 'shell', mode: 'login', source: 'local', authorized: true, projectId: id,
+        assistantId, cols: 80, rows: 24 },
+      { op: 'delete_environment', ...env, confirmId: id.slice(1) },
+      { op: 'delete_assistant', id: assistantId },
+    ]) expect((await (await command(body)).json()).ok).toBe(false)
+    expect((await command({ op: 'start_environment', ...env }, { Origin: 'https://example.invalid' })).status()).toBe(403)
+    expect((await command({ op: 'start_environment', ...env }, { Authorization: 'Bearer invalid' })).status()).toBe(401)
+    await button(page, '关闭').click()
+    await page.getByLabel('任务文本').fill('即使有配置也不在宿主机运行')
+    await expect(button(page, '发送')).toBeDisabled()
+    await expect(button(page, '选择项目')).toBeDisabled()
+    await button(page, '交互式 CLI · 专属环境').click()
+    await expect(page.getByRole('dialog')).toContainText('专属环境已停止')
+    await button(page, '关闭').click()
+    await offline.stop()
+    const worker = run(executor, '--data-dir', data)
+    await expect.poll(async () => (await command(snapshot)).status()).toBe(200)
+    await page.reload()
+    await button(page, '管理专属环境').click()
+    await expect(page.getByRole('region', { name: '环境状态' })).toContainText(id)
+    await page.setViewportSize({ width: 360, height: 670 })
+    await expect(page.getByRole('dialog')).toBeVisible()
+    expect(await page.getByRole('dialog').evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)
+    await deleteGuest(page, id, clickCommand)
+    const after = (await (await command(snapshot)).json()).snapshot
+    expect(after.environments).toEqual([])
+    expect(after.tasks).toEqual([])
+    expect(after.trustedProjects).toEqual([])
+    expect(after.assistants).toEqual(first.assistants)
+    await worker.stop()
+    await server.stop()
+  })
+}

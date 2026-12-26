@@ -489,7 +489,7 @@ if (process.platform === 'linux' && previous) {
     await server.stop()
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6)
       expect(db.prepare(lookup).get()?.credential_ref).toBe(reference)
       expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
     } finally {

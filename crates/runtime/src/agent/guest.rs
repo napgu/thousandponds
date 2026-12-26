@@ -59,7 +59,12 @@ impl Session {
                 }
                 _=sleep(Duration::from_millis(30))=>{
                     let mut reply=self.call(json!({"op":"poll"}))?;
-                    if reply["exited"]!=false{return Err(stopped())}
+                    if reply["exited"]!=false {
+                        let code=reply["code"].as_i64().ok_or_else(invalid)?;
+                        return Err(TurnError::Interrupted(format!(
+                            "专属环境内的 Codex 提前退出（状态 {code}）。请检查客机资源和程序兼容性，核对任务后再重试。"
+                        )))
+                    }
                     let data=STANDARD.decode(reply["data"].as_str().ok_or_else(invalid)?).map_err(|_|invalid())?;
                     if !data.is_empty(){pipe.write_all(&data).await.map_err(|_|stopped())?;}
                     if let Some(body)=reply.get_mut("provider"){

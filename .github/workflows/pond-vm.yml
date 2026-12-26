@@ -76,6 +76,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'QEMU unavailable' }
           "THOUSANDPONDS_QEMU=$exe" >> $env:GITHUB_ENV
           Get-CimInstance Win32_ComputerSystem | Select-Object HypervisorPresent
+      - name: Verify download refusal and project manifest boundaries
+        if: runner.os == 'Linux'
+        run: |
+          python -IB scripts/pond_vm/test_build.py
+          python -IB scripts/pond_vm/test_tree.py
       - name: Build and check pinned guest and Linux CLI
         shell: pwsh
         run: |
@@ -107,7 +112,7 @@ jobs:
         working-directory: desktop
         run: npx playwright test -c playwright.web.config.ts --grep QEMU --workers=1
       - name: Repeat owner web session with hardware acceleration
-        if: steps.hardware.outputs.verified == 'yes'
+        if: ${{ !cancelled() && steps.hardware.outputs.verified == 'yes' }}
         working-directory: desktop
         env:
           PONDS_VM_HARDWARE: '1'

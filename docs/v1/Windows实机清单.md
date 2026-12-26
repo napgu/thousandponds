@@ -98,7 +98,7 @@ cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml
 
 ## 2026 年 12 月 18 日验收记录
 
-本次验证以 [`bdf167f`](https://github.com/wsw12321/thousandponds/commit/bdf167fac0a4648e74d2bf04a8cda5edfcbbf5e7) 的程序和测试为准。使用一次性 Windows Server 2022 x64 桌面、MSVC、Rust 1.100.1、Node.js 24 和模拟服务。构建与安装过程需要获取依赖，验证模型请求只使用本机替身。未登录个人账号，也未读取真实凭据。
+本次验证以 [`bdf167f`](https://github.com/napgu/thousandponds/commit/bdf167fac0a4648e74d2bf04a8cda5edfcbbf5e7) 的程序和测试为准。使用一次性 Windows Server 2022 x64 桌面、MSVC、Rust 1.100.1、Node.js 24 和模拟服务。构建与安装过程需要获取依赖，验证模型请求只使用本机替身。未登录个人账号，也未读取真实凭据。
 
 | 范围 | 实测结果 |
 | --- | --- |
@@ -109,9 +109,9 @@ cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml
 | Linux 回归 | Rust 工作区 65 项、Tauri 外壳 8 项、Playwright 页面 16 项通过。原版单次 CLI 集成测试需要三款指定程序、bwrap 和 socat，本次未运行。 |
 | 交叉构建与其他平台 | Linux 上另行生成 `x86_64-pc-windows-gnu` 未签名包，校验 NSIS 归档、解包后的 AMD64 主程序和 WebView2Loader.dll。此 GNU 包未上机运行。macOS 预检脚本 7 项通过，未在 Mac 上运行应用。 |
 
-**安装包校验**　[原生验证日志](https://github.com/wsw12321/thousandponds/actions/runs/50223645050)中记录的 MSVC 安装包 SHA-256 为 `e2f0c52490db9d2793cd7110138e9679aaa5f821e434a1dd80c5378eb46541f1`。工作流没有上传二进制，运行器回收后无该文件下载。Linux 交叉构建的 GNU 安装包 SHA-256 为 `7774522fb2fcee3ef418042f2761d1f6c8640d42266c71a8103c0952a6e9597f`。两者不可互用摘要或实测结论。
+**安装包校验**　[原生验证日志](https://github.com/napgu/thousandponds/actions/runs/50223645050)中记录的 MSVC 安装包 SHA-256 为 `e2f0c52490db9d2793cd7110138e9679aaa5f821e434a1dd80c5378eb46541f1`。工作流没有上传二进制，运行器回收后无该文件下载。Linux 交叉构建的 GNU 安装包 SHA-256 为 `7774522fb2fcee3ef418042f2761d1f6c8640d42266c71a8103c0952a6e9597f`。两者不可互用摘要或实测结论。
 
-**复测过程**　[首轮](https://github.com/wsw12321/thousandponds/actions/runs/50220960228)暴露了界面控件发现超时、崩溃测试路径和进程退出判断问题。改用进程与窗口句柄定位、已安装 WebView2 的页面操作、绝对目录和进程实际退出检查。[第二轮](https://github.com/wsw12321/thousandponds/actions/runs/50222669507)通过安装及桌面流程，在预检时暴露出清理环境后的系统目录解析问题。修复保留了必要的系统路径展开变量，并在独立 API 进程启动前再次清空环境、设置本次私有目录。
+**复测过程**　[首轮](https://github.com/napgu/thousandponds/actions/runs/50220960228)暴露了界面控件发现超时、崩溃测试路径和进程退出判断问题。改用进程与窗口句柄定位、已安装 WebView2 的页面操作、绝对目录和进程实际退出检查。[第二轮](https://github.com/napgu/thousandponds/actions/runs/50222669507)通过安装及桌面流程，在预检时暴露出清理环境后的系统目录解析问题。修复保留了必要的系统路径展开变量，并在独立 API 进程启动前再次清空环境、设置本次私有目录。
 
 ## 仍需人工完成
 

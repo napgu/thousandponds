@@ -14,7 +14,7 @@ def load(name):
 
 
 sign = load("preview_sign")
-gate = load("preview_gate")
+gate = sign.gate
 require = gate.require
 RAW_NAMES = {platform + ".bin" for platform in sign.common.PACKAGES}
 # The signed artifact uses compression-level 0. Bound the ZIP overhead, two

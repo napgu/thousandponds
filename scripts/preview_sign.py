@@ -16,6 +16,7 @@ def load(name):
     return module
 
 
+gate = load("preview_gate")
 common = load("preview_common")
 release = common.release
 require = release.require
@@ -161,7 +162,8 @@ def main():
         if os.environ.get("GITHUB_ACTIONS"):
             require(os.environ.get("GITHUB_ACTIONS") == "true"
                     and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-                    and os.environ.get("GITHUB_REPOSITORY_ID") == "1500988729"
+                    and os.environ.get("GITHUB_REPOSITORY") == gate.REPOSITORY
+                    and os.environ.get("GITHUB_REPOSITORY_ID") == str(gate.REPOSITORY_ID)
                     and os.environ.get("GITHUB_REF") == "refs/heads/main"
                     and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
                     and os.environ.get("GITHUB_SHA") == args.source

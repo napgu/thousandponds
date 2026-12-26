@@ -39,7 +39,7 @@ def linux_desktop(keys, *, fixture=False):
     return b"\0".join([elf_header(appimage=False), release.APP_ID.encode(), b"__TAURI_BUNDLE_TYPE_VAR_APP",
                        f"ThousandPonds-AppImage-v1:{VERSION}".encode(),
                        b"ThousandPonds-Fixture-HTTPS" if fixture else b"ThousandPonds-Updater",
-                       *(value.encode() for value in keys.values())])
+                       release.DOWNLOAD.encode(), *(value.encode() for value in keys.values())])
 
 
 class Preflight(unittest.TestCase):
@@ -125,8 +125,10 @@ class Preflight(unittest.TestCase):
     def test_packaged_app_identity_architecture_and_keys(self):
         keys = {"stable": "first_public", "preview": "second_public"}
         app = (b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0d\x86"
-               + release.APP_ID.encode() + b"first_public second_public ThousandPonds-Updater")
+               + release.APP_ID.encode() + b"first_public second_public ThousandPonds-Updater " + release.DOWNLOAD.encode())
         release.check_program(app, keys)
+        with self.assertRaisesRegex(release.Invalid, "canonical update origin"):
+            release.check_program(app.replace(b"/napgu/", b"/wsw12321/"), keys)
         fixture = app.replace(b"ThousandPonds-Updater", b"update-fixture")
         release.check_program(fixture, keys, local_fixture=True)
         for rejected in (fixture, app + b"update-fixture", app.replace(b"ThousandPonds-Updater", b"")):
@@ -159,7 +161,8 @@ class Preflight(unittest.TestCase):
         release.check_appimage_program(program, VERSION, keys)
         release.check_appimage_program(fixture, VERSION, keys, local_fixture=True)
         for marker in (b"\x7fELF", b"\x3e", release.APP_ID.encode(), b"first_public", b"second_public",
-                       b"ThousandPonds-Updater", b"__TAURI_BUNDLE_TYPE_VAR_APP", VERSION.encode() + b"\0"):
+                       b"ThousandPonds-Updater", release.DOWNLOAD.encode(), b"__TAURI_BUNDLE_TYPE_VAR_APP",
+                       VERSION.encode() + b"\0"):
             with self.assertRaises(release.Invalid):
                 release.check_appimage_program(program.replace(marker, b"x"), VERSION, keys)
         with self.assertRaises(release.Invalid):
@@ -250,7 +253,7 @@ class TemporarySigning(unittest.TestCase):
             asset = payload["platforms"][f"{platform}-{package}"]
             sig = Path(str(target) + ".sig").read_text().strip()
             self.assertEqual(asset, {
-                "url": f"https://github.com/wsw12321/thousandponds/releases/download/v{VERSION}/{target.name}",
+                "url": f"https://github.com/napgu/thousandponds/releases/download/v{VERSION}/{target.name}",
                 "size": len(target.read_bytes()), "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
                 "signature": sig,
             })

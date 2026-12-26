@@ -59,6 +59,7 @@ class Publish(unittest.TestCase):
                 z.writestr(name, data)
 
     def reset(self):
+        self.previous = OLD
         self.live = dict(id=1, name="千潭阁预览版更新清单", tag_name=pub.CHANNEL, body=pub.description(OLD),
                          prerelease=True, draft=False, immutable=False,
                          assets=[asset(i, n, b"old") for i, n in enumerate(pub.MANIFESTS, 10)])
@@ -81,7 +82,7 @@ class Publish(unittest.TestCase):
     def get(self, path):
         endpoints = {
             pub.gate.CARRIER: self.live, "/git/ref/heads/main": {"object": {"sha": self.head}},
-            "/releases/tags/v" + OLD: dict(self.before, tag_name="v" + OLD),
+            "/releases/tags/v" + self.previous: dict(self.before, tag_name="v" + self.previous),
             "/releases?per_page=20&page=1": [self.current] if self.current else [],
             "/git/matching-refs/tags/" + TAG: self.refs,
             "/releases/2": self.current, "/releases/tags/" + TAG: self.current,
@@ -120,7 +121,7 @@ class Publish(unittest.TestCase):
             self.assertCountEqual([a["name"] for a in self.current["assets"]], self.files)
             self.current.update(fields)
             self.refs = [{"ref": "refs/tags/" + TAG, "object": {"sha": SHA}}]
-        elif path == "/1":
+        elif path == f"/{self.live['id']}":
             self.assertEqual(fields["body"], pub.description(NEW))
             self.assertTrue(all((pub.CHANNEL, n) in self.downloads for n in pub.MANIFESTS))
             self.live.update(fields)
@@ -158,6 +159,28 @@ class Publish(unittest.TestCase):
         self.assertCountEqual(pub.MANIFESTS, ["windows-x86_64.json", "linux-x86_64.json"])
         self.check_published()
         self.assertEqual(self.downloads[:-2], [(TAG, n) for n in sorted(self.files)])
+        self.edits.clear()
+        self.check_published()
+        self.assertEqual(self.edits, [])
+
+    def test_migrate_only_the_known_pre_rename_channel_and_resume_on_failure(self):
+        self.previous = "0.1.1-preview.14"
+        body = pub.description(self.previous).replace("/napgu/", "/wsw12321/")
+        self.live.update(id=488007452, body=body)
+        self.before = deepcopy(self.live)
+        for change in ({"id": 1}, {"body": body.replace("wsw12321", "other")},
+                       {"body": body.replace(".14", ".13")}):
+            with patch.dict(self.live, change), self.assertRaises(pub.gate.Refused):
+                pub.publish(self.root)
+        with patch.dict(self.live["assets"][0], digest="sha256:" + "0" * 64), self.assertRaises(pub.gate.Refused):
+            pub.publish(self.root)
+        self.assertEqual(self.edits, [])
+        self.fault = "channel-" + pub.MANIFESTS[-1]
+        with self.assertRaises(OSError):
+            pub.publish(self.root)
+        self.assertEqual(self.live, self.before)
+        self.check_published()
+        self.assertIn("https://github.com/napgu/thousandponds/releases/tag/" + TAG, self.live["body"])
         self.edits.clear()
         self.check_published()
         self.assertEqual(self.edits, [])

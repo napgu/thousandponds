@@ -22,6 +22,10 @@ verify_public = sign.load("preview_download").verify_public
 CHANNEL = "update-preview"
 MANIFESTS = [p[0] + ".json" for p in sign.common.PLATFORMS.values()]
 RELEASES = f"https://github.com/{gate.REPOSITORY}/releases/tag/"
+# The existing channel still links to the pre-rename release. This is an exact
+# comparison of historical text only. Never use it for requests or new metadata.
+LEGACY_BODY = ("千潭阁预览版更新清单。下载安装包请前往 [千潭阁 0.1.1-preview.14]"
+               "(https://github.com/wsw12321/thousandponds/releases/tag/v0.1.1-preview.14)。")
 
 
 def unpack(archive, folder, info):
@@ -184,7 +188,8 @@ class Channel:
         require(carrier, "The existing preview channel is missing.")
         self.id = carrier["id"]
         items = assets(carrier)
-        match = re.search(r"/releases/tag/v([0-9.]+-preview\.[0-9]+)\)。$", carrier["body"].strip())
+        body = carrier["body"].strip()
+        match = re.search(r"/releases/tag/v([0-9.]+-preview\.[0-9]+)\)。$", body)
         require(match, "Unknown preview channel description.")
         self.previous = match[1]
         # A prior run may have committed the new body but stopped before backup cleanup.
@@ -194,8 +199,13 @@ class Channel:
                     self.previous = name.removeprefix("previous-").rsplit("-for-", 1)[0]
                     break
         require(version_number(self.previous) <= version_number(version), "Refusing to downgrade preview.")
+        self.previous_body = description(self.previous)
         self.old = {}
         if self.previous != version:
+            if (self.id == 488007452 and self.previous == "0.1.1-preview.14"
+                    and body == LEGACY_BODY):
+                self.previous_body = LEGACY_BODY
+            require(body in (description(version), self.previous_body), "Unexpected channel description.")
             tag = "v" + self.previous
             prior = gate.get("/releases/tags/" + tag)
             require(prior["tag_name"] == tag and prior["draft"] is False and prior["prerelease"] is True,
@@ -218,7 +228,7 @@ class Channel:
                 "Expected the same mutable preview channel.")
         body = carrier["body"].strip()
         committed = body == description(self.version)
-        require(committed or body == description(self.previous), "Unexpected channel description.")
+        require(committed or body == self.previous_body, "Unexpected channel description.")
         files = assets(carrier)
         allowed = set(MANIFESTS)
         for n in MANIFESTS:

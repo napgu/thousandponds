@@ -19,34 +19,21 @@ const dialog = page.getByRole('dialog', { name: '交互式 CLI', exact: true })
 const consent = dialog.getByRole('checkbox', { name: /有权使用/ })
 const start = dialog.getByRole('button', { name: '打开网页终端' })
 
-// Exercise only the installed app's independently displayed API confirmation.
-// Never send global keys, approve a login or Full Access, or enter a credential.
+// The hosted runner may have no UI Automation tree. Target the actual Win32
+// TaskDialog after checking the exact HTTP request, owner, path and title.
+// No global key events, clipboard, credentials or enterprise policy changes.
 async function confirmIndependentApi() {
-  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
-    using namespace System.Windows.Automation
-    $ErrorActionPreference = 'Stop'
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $proc = Get-Process -Id ${appId}
-    if ($proc.Path -ne (Join-Path $env:LOCALAPPDATA '千潭阁\thousandponds.exe')) { throw 'Unexpected owner' }
-    $owner = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $proc.Id)
-    $until = [DateTime]::UtcNow.AddSeconds(12)
-    do {
-      $windows = [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $owner)
-      foreach ($w in $windows) {
-        if ($w.Current.Name -ne '千潭阁 · 本机确认') { continue }
-        $controls = $w.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)
-        if (!($controls | Where-Object { $_.Current.Name -like '网页请求操作独立 API 终端。*' })) { continue }
-        $ok = @($controls | Where-Object { $_.Current.Name -eq '允许本次使用' -and
-          $_.Current.ControlType -eq [ControlType]::Button -and $_.Current.IsEnabled })
-        if ($ok.Count -eq 1) {
-          $ok[0].GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-          exit 0
-        }
-      }
-      Start-Sleep -Milliseconds 200
-    } while ([DateTime]::UtcNow -lt $until)
-    throw 'Independent API confirmation not found on installed launcher'
-  `], { timeout: 20_000 })
+  const pending = page.waitForRequest(r => r.method() === 'POST' &&
+    r.url() === origin + '/api/v1/commands' && r.postDataJSON().op === 'terminal_open')
+  await start.click()
+  const request = (await pending).postDataJSON()
+  expect(request).toEqual({
+    op: 'terminal_open', authorized: true, backend: 'codex', source: 'bundled', mode: 'api',
+    projectId: expect.any(String), codexMode: 'manual', cols: 80, rows: 24,
+  })
+  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-File',
+    join(import.meta.dirname, '../../scripts/windows_api_confirmation.ps1'),
+    String(appId), '千潭阁', '千潭阁 · 本机确认'], { timeout: 25_000 })
 }
 
 async function exerciseTerminal() {
@@ -75,7 +62,6 @@ async function exerciseTerminal() {
     await expect(consent).not.toBeChecked()
     await expect(start).toBeDisabled()
     await consent.check()
-    await start.click()
     await confirmIndependentApi()
     const terminal = page.getByRole('dialog', { name: 'Codex · 独立 API', exact: true })
     const output = terminal.locator('.xterm-rows')

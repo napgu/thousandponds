@@ -11,6 +11,7 @@ on:
       - scripts/test_appimage_ime.sh
       - scripts/windows_smoke.ps1
       - scripts/windows_picker.ps1
+      - scripts/windows_api_confirmation.ps1
 permissions:
   contents: read
 concurrency:

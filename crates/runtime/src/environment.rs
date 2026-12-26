@@ -105,6 +105,7 @@ impl Guest {
 
 enum State {
     Starting(u32),
+    Stopping(u32),
     Running(Arc<Guest>, u32),
     Failed(String),
 }
@@ -113,7 +114,7 @@ enum State {
 pub(crate) struct Manager {
     path: OnceLock<PathBuf>,
     states: Arc<Mutex<HashMap<String, State>>>,
-    // Only creation and deletion mutate durable bindings and directories.
+    // Serialize binding and configuration changes, never guest transfers or shutdown.
     changes: Mutex<()>,
 }
 
@@ -209,6 +210,7 @@ impl Manager {
             item["state"] = match all.get(&config.id) {
                 None => json!("stopped"),
                 Some(State::Starting(_)) => json!("starting"),
+                Some(State::Stopping(_)) => json!("stopping"),
                 Some(State::Failed(message)) => {
                     item["error"] = json!(message);
                     json!("error")
@@ -252,7 +254,14 @@ impl Manager {
 
     pub fn handle(&self, req: Request, db: &Store, bundle: Option<&Path>) -> Result<Value, String> {
         use Request::*;
-        let _guard = self.changes.lock().map_err(|_| BUSY)?;
+        let _guard = if matches!(
+            &req,
+            Create { .. } | Start { .. } | Configure { .. } | Delete { .. }
+        ) {
+            Some(self.changes.lock().map_err(|_| BUSY)?)
+        } else {
+            None
+        };
         let id = match &req {
             Create { .. } => None,
             Configure { environment_id, .. }
@@ -322,7 +331,7 @@ impl Manager {
                 let mut states = self.states()?;
                 if matches!(
                     states.get(&id),
-                    Some(State::Running(..) | State::Starting(_))
+                    Some(State::Running(..) | State::Starting(_) | State::Stopping(_))
                 ) {
                     return Err(BUSY.into());
                 }
@@ -331,22 +340,7 @@ impl Manager {
                 states.remove(&id);
             }
             Start { .. } => self.start(config, db, bundle)?,
-            Stop { .. } => {
-                let mut states = self.states()?;
-                match states.get(&id) {
-                    Some(State::Running(g, _)) => {
-                        if Arc::strong_count(g) > 1
-                            || db.environment_busy(&id).map_err(|e| e.to_string())?
-                        {
-                            return Err(BUSY.into());
-                        }
-                        g.machine.stop()?;
-                    }
-                    Some(State::Starting(_)) => return Err(BUSY.into()),
-                    _ => (),
-                }
-                states.remove(&id);
-            }
+            Stop { .. } => self.stop(&id, db)?,
             Delete { confirm_id, .. } => {
                 if id != confirm_id {
                     return Err(INVALID.into());
@@ -354,7 +348,7 @@ impl Manager {
                 let mut states = self.states()?;
                 if matches!(
                     states.get(&id),
-                    Some(State::Running(..) | State::Starting(_))
+                    Some(State::Running(..) | State::Starting(_) | State::Stopping(_))
                 ) {
                     return Err(BUSY.into());
                 }
@@ -398,6 +392,48 @@ impl Manager {
         Ok(json!({"ok":true}))
     }
 
+    fn stop(&self, id: &str, db: &Store) -> Result<(), String> {
+        // Reserve capacity while this one disk is syncing. Other guests
+        // remain accessible, but no new caller can lease this generation.
+        let (guest, memory) = {
+            let mut states = self.states()?;
+            let Some(state) = states.get_mut(id) else {
+                return Ok(());
+            };
+            match state {
+                State::Running(g, memory) => {
+                    if Arc::strong_count(g) > 1
+                        || db.environment_busy(id).map_err(|e| e.to_string())?
+                    {
+                        return Err(BUSY.into());
+                    }
+                    let result = (g.clone(), *memory);
+                    *state = State::Stopping(*memory);
+                    result
+                }
+                State::Starting(_) | State::Stopping(_) => return Err(BUSY.into()),
+                State::Failed(_) => {
+                    states.remove(id);
+                    return Ok(());
+                }
+            }
+        };
+        let result = guest.machine.stop();
+        let mut states = self.states()?;
+        if let Some(state @ State::Stopping(_)) = states.get_mut(id) {
+            if let Err(error) = &result {
+                *state = if guest.running() {
+                    State::Running(guest, memory)
+                } else {
+                    State::Failed(error.clone())
+                };
+            } else {
+                states.remove(id);
+            }
+        }
+        result
+    }
+
     fn start(&self, c: Config, db: &Store, bundle: Option<&Path>) -> Result<(), String> {
         if !platform_ok(&c.accelerator) {
             return Err("当前平台不支持此环境的加速器，未切换后端。".into());
@@ -429,13 +465,13 @@ impl Manager {
             }
             all.remove(&id);
         }
-        if matches!(all.get(&id), Some(State::Starting(_))) {
+        if matches!(all.get(&id), Some(State::Starting(_) | State::Stopping(_))) {
             return Err(BUSY.into());
         }
         let reservations: Vec<_> = all
             .values()
             .filter_map(|s| match s {
-                State::Running(_, mem) | State::Starting(mem) => Some(*mem),
+                State::Running(_, mem) | State::Starting(mem) | State::Stopping(mem) => Some(*mem),
                 _ => None,
             })
             .collect();

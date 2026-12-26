@@ -39,11 +39,18 @@ fn stopped_edit_preserves_identity_disk_and_explicit_tcg_consent() {
         request[key] = value;
         assert!(invoke(request).is_err());
     }
-    manager
-        .states()
-        .unwrap()
-        .insert(id.clone(), State::Starting(1024));
-    assert!(invoke(update.clone()).is_err());
+    for state in [State::Starting(1024), State::Stopping(1024)] {
+        manager.states().unwrap().insert(id.clone(), state);
+        assert!(manager.active());
+        assert!(manager.guest(&id).is_err());
+        assert!(invoke(update.clone()).is_err());
+        for op in ["start_environment", "stop_environment"] {
+            assert!(invoke(json!({"op":op,"environmentId":id})).is_err());
+        }
+        assert!(
+            invoke(json!({"op":"delete_environment","environmentId":id,"confirmId":id})).is_err()
+        );
+    }
     manager
         .states()
         .unwrap()

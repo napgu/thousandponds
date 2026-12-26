@@ -189,6 +189,15 @@ class Preview(unittest.TestCase):
                 with patch.object(client.common, "keys", return_value=c.keys()):
                     for platform in c.PLATFORMS:
                         self.assertEqual(client.verify(self.output, platform, VERSION), self.source)
+                        self.assertEqual(client.verify(self.output, platform, VERSION, desktop=True), self.source)
+                    installer = self.output / f"ThousandPonds_{VERSION}_x64-setup.exe"
+                    original = installer.read_bytes()
+                    try:
+                        installer.write_bytes(original + b"changed")
+                        with self.assertRaises(ValueError):
+                            client.verify(self.output, "windows", VERSION, desktop=True)
+                    finally:
+                        installer.write_bytes(original)
                     local = self.output / c.local_name("local-linux", VERSION)
                     old = local.read_bytes()
                     try:

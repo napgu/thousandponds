@@ -12,12 +12,12 @@ spec.loader.exec_module(sign)
 common, release, require = sign.common, sign.release, sign.require
 
 
-def verify(folder, platform, version):
+def verify(folder, platform, version, *, desktop=False):
     # The trusted checkout supplies the expected release notes, format and public pins.
     notes = release.read_notes(version, "preview")
     keys = common.keys()
-    label = "local-" + platform
-    name = common.local_name(label, version)
+    label = platform if desktop else "local-" + platform
+    name = next(filename for target, _, _, filename, _ in sign.assets(version) if target == label)
     sizes = sign.limits(version)
     for item in ("SHA256SUMS", "SHA256SUMS.sig", "SOURCE.json", name, name + ".sig"):
         path = folder / item
@@ -55,9 +55,12 @@ if __name__ == "__main__":
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--platform", choices=("windows", "linux"), required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--desktop", action="store_true",
+                        help="Check the NSIS installer or AppImage instead of the local executor archive")
     args = parser.parse_args()
     try:
-        source = verify(args.directory, args.platform, args.version)
+        source = verify(args.directory, args.platform, args.version, desktop=args.desktop)
     except (OSError, TypeError, ValueError, KeyError, subprocess.SubprocessError):
         parser.error("Verification failed. Check Node, the trusted checkout and all five downloads.")
-    print(f"Verified {args.platform} {args.version} from {source}")
+    kind = "desktop " if args.desktop else ""
+    print(f"Verified {kind}{args.platform} {args.version} from {source}")

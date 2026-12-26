@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/web-migration.yml
+      - docs/v1/web-runtime-integration.patch
       - Cargo.*
       - crates/**
       - desktop/**
@@ -101,18 +102,10 @@ jobs:
           engine=86052531fef98954dc2847d1b155665d2fd67a03
           git fetch --no-tags --depth=30 origin "$engine"
           git -c user.name=ci -c user.email=ci@example.invalid merge --no-commit --no-ff "$engine"
-          # portable-pty introduces a second bitflags major. The combined lock
-          # only needs package-name disambiguation, never a version change.
-          cargo fetch --target "$(rustc -vV | sed -n 's/^host: //p')"
-          python -IB - <<'PY'
-          from pathlib import Path
-          import subprocess
-          expected = subprocess.check_output(['git','show',':Cargo.lock']).decode()
-          current = Path('Cargo.lock').read_text()
-          unqualify = lambda text: text.replace('"bitflags 2.13.2"', '"bitflags"')
-          if unqualify(current) != unqualify(expected):
-              raise SystemExit("Review combined Cargo.lock before testing")
-          PY
+          # Resolve only Cargo name ambiguity and the explicit one-shot grants
+          # in the engine's isolated test. No engine implementation changes.
+          git show HEAD:docs/v1/web-runtime-integration.patch | git apply --index
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
       - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
       - name: Build the release binaries with the actual terminal runtime
         if: matrix.package == 'local'

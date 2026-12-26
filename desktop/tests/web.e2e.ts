@@ -230,7 +230,21 @@ test('无桌面启动、会话边界、单写者、断开重连与退出', async
   const restarted = run(executor, '--data-dir', profile, '--project', folder)
   await expect(page.getByRole('alert')).toHaveCount(0)
   const pick = { op: 'pick_project' }
-  expect((await (await command(pick)).json()).project.paths).toEqual([folder])
+  const { project } = await (await command(pick)).json()
+  expect(project.paths).toEqual([folder])
+  expect(project.terminalFullAccess).toBeUndefined()
+  if (!windows && first.webFeatures.terminal) {
+    // Grant directory trust first. Neither legacy --project nor trust should
+    // substitute for an independent native confirmation, including Full Access.
+    expect((await (await command({ op: 'confirm_project_trust', projectId: project.id })).json()).ok).toBe(true)
+    for (const codexMode of ['manual', 'full_access']) {
+      const response = await command({
+        op: 'terminal_open', backend: 'codex', source: 'bundled', projectId: project.id, mode: 'api',
+        authorized: true, cols: 80, rows: 24, codexMode, ...(codexMode === 'full_access' && { fullAccessConfirmed: true }),
+      })
+      expect(await response.json()).toMatchObject({ ok: false, error: expect.stringContaining('本机图形桌面') })
+    }
+  }
   // Windows with a desktop can open the native picker after consuming an offer.
   if (!windows) expect((await (await command(pick)).json()).ok).toBe(false)
   expect((await (await command(snapshot)).json()).snapshot.webPreferences.ctrlToSend).toBe(true)

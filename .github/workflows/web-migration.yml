@@ -9,6 +9,7 @@ on:
       - scripts/package_local.py
       - scripts/test_appimage_ime.sh
       - scripts/windows_smoke.ps1
+      - scripts/windows_picker.ps1
 permissions:
   contents: read
 concurrency:
@@ -67,9 +68,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022]
+        include:
+          - {os: ubuntu-24.04, package: local}
+          - {os: windows-2022, package: local}
+          - {os: ubuntu-22.04, package: appimage}
+          - {os: windows-2022, package: nsis}
     timeout-minutes: 35
     env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_DEV_DEBUG: '0'
       RUSTUP_TOOLCHAIN: '1.100.1'
     steps:
@@ -77,6 +83,10 @@ jobs:
         with:
           fetch-depth: 50
           persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        if: matrix.package == 'appimage'
+        with:
+          python-version: '3.13'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
@@ -88,7 +98,7 @@ jobs:
         if: github.head_ref == 'feat/web-primary-ui' && hashFiles('scripts/test_native_pty.py') == ''
         shell: bash
         run: |
-          engine=c15d5de939e72911b46a74ba26731528d9bde0b2
+          engine=86052531fef98954dc2847d1b155665d2fd67a03
           git fetch --no-tags --depth=30 origin "$engine"
           git -c user.name=ci -c user.email=ci@example.invalid merge --no-commit --no-ff "$engine"
           # portable-pty introduces a second bitflags major. The combined lock
@@ -105,8 +115,10 @@ jobs:
           PY
       - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
       - name: Build the release binaries with the actual terminal runtime
+        if: matrix.package == 'local'
         run: python -IB scripts/package_local.py
       - name: Approve a native CLI command and verify its cwd in Chrome
+        if: matrix.package == 'local'
         shell: pwsh
         run: |
           if (!(Test-Path scripts/test_native_pty.py)) { throw 'Missing integrated runtime' }
@@ -114,3 +126,29 @@ jobs:
             Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
           } else { (Get-Command google-chrome).Source }
           node desktop/tests/browser-pty.mjs target/local
+      - name: Prepare the disposable Linux desktop and input methods
+        if: matrix.package == 'appimage'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl wget file libwebkit2gtk-4.1-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev squashfs-tools libfuse2 patchelf \
+            fcitx5-frontend-gtk3 ibus-gtk3 xvfb xauth xdotool dbus-x11 locales fonts-noto-cjk fcitx5 \
+            fcitx5-pinyin fcitx5-module-xorg fcitx5-module-pinyinhelper libime-data-language-model ibus ibus-libpinyin
+          sudo locale-gen zh_CN.UTF-8
+      - name: Build an unsigned launcher package without publishing
+        if: matrix.package != 'local'
+        working-directory: desktop
+        run: npm run tauri build -- --bundles ${{ matrix.package }} -- --locked
+      - name: Exercise the actual AppImage, launcher, Chrome and SQLite under Xvfb
+        if: matrix.package == 'appimage'
+        run: |
+          install -m755 target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/ThousandPonds.AppImage"
+          bash scripts/test_appimage_ime.sh "$RUNNER_TEMP/ThousandPonds.AppImage"
+      - name: Exercise the installed launcher, Chrome, directory picker, local confirmation and uninstall
+        if: matrix.package == 'nsis'
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $packages = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          if ($packages.Count -ne 1) { throw 'Expected one unsigned test installer' }
+          ./scripts/windows_smoke.ps1 -Installer $packages[0].FullName -ConfirmDisposable

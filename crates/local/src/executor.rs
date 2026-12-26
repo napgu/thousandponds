@@ -123,7 +123,7 @@ pub fn run_executor(host: Desktop, dir: &Path, projects: &[PathBuf]) -> Result<(
             match exec.select(&[PathBuf::from(path)]) {
                 Ok(()) => {
                     eprintln!(
-                        "本机预选允许网页申请一次原版终端，可能使用现有 CLI 登录或 Full Access。请在网页核对目录、信任和授权。"
+                        "已选择目录。请在网页核对目录、信任和授权。本机预选允许网页申请一次原版终端，可能使用现有 CLI 登录或 Full Access。"
                     )
                 }
                 Err(message) => eprintln!("{message}"),

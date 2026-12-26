@@ -1,8 +1,46 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, type Page, type Request } from '@playwright/test'
+import { isDeepStrictEqual } from 'node:util'
+import { expect, type Locator, type Page, type Request } from '@playwright/test'
 import type { Command } from '../src/ipc'
+
+// Even a guest error may contain a path, file data or credentials. Print
+// only fixed diagnostic phrases, never the raw reply or a request object.
+function safeReason(value: unknown) {
+  const reasons = [
+    '目标项目已存在', '请先结束专属环境的任务和终端', '专属环境繁忙', '环境标识、配额或确认不正确',
+    '专属环境已停止或连接已断开', '专属环境未运行或已中断', '专属环境未在限时内响应',
+    '专属环境通信协议不匹配', '未能确认目录导入结果', '客机项目传输失败', '请核对路径、权限和磁盘空间',
+    '请检查项目是否存在、文件类型、访问权限和磁盘空间', '请使用安全的相对路径', '项目清单无效',
+    '仅支持 UTF-8 文本', '重复路径', '路径过长', '项目目录项过多', '拒绝导出链接',
+    '未收到执行端的有效回执', '未收到操作回执', '无法核对目录内容', '无法连接本机后台',
+    'Permission denied', 'No space left on device', 'timed out', 'Read-only file system',
+  ]
+  return reasons.filter(reason => typeof value === 'string' && value.includes(reason)).join('，') || '错误信息已隐藏'
+}
+
+async function submitDirectory(
+  page: Page, button: Locator, op: 'import_environment_project' | 'export_environment_project',
+  checkRendered: () => Promise<void>,
+) {
+  const receipt = page.waitForResponse(response => response.url().endsWith('/api/v1/commands') &&
+    response.request().postDataJSON().op === op, { timeout: 60_000 }).then(async response => {
+    const reply = await response.json().catch(() => null)
+    return { status: response.status(), ok: reply?.ok === true, reason: safeReason(reply?.error) }
+  }).catch(() => null)
+  await button.click()
+  const result = await receipt
+  if (result?.ok) {
+    try {
+      await checkRendered()
+      return
+    } catch { /* Report the sanitized UI error below. */ }
+  }
+  const alerts = await page.locator('dialog[open] [role=alert]').allTextContents().catch(() => [])
+  const status = !result ? '未收到回执' : 'HTTP ' + result.status + ' · ' + (result.ok ? '成功但页面未更新' : result.reason)
+  throw Error(op + ' · ' + status + (alerts.length ? ' · ' + safeReason(alerts.join('\n')) : ''))
+}
 
 // Exercise Chromium's native directory selection and ZIP download from a
 // disposable project. No real user directory is enumerated.
@@ -44,20 +82,23 @@ export async function transferProject(page: Page, host: string, environmentId: s
     await expect(send).toBeDisabled()
     await destination.fill('project')
     await confirm.check()
-    expect(sent).toEqual([])
-    await send.click()
-    await expect(dialog.getByText('已导入 /workspace/project，共 2 个文件。')).toBeVisible({ timeout: 60_000 })
-    expect(sent).toEqual([{ op: 'import_environment_project', environmentId, authorized: true, path: 'project', files:
-      expect.arrayContaining([{ path: 'README.md', content: 'Demo' }, { path: file, content: body }]) }])
-    expect(sent[0].op === 'import_environment_project' && sent[0].files.length).toBe(2)
-    expect(JSON.stringify(sent)).not.toContain('excluded-canary-')
+    expect(sent.length).toBe(0)
+    await submitDirectory(page, send, 'import_environment_project', () =>
+      expect(dialog.getByText('已导入 /workspace/project，共 2 个文件。')).toBeVisible({ timeout: 60_000 }))
+    const imported = sent[0]
+    expect(sent.length).toBe(1)
+    expect(imported.op === 'import_environment_project' && isDeepStrictEqual({
+      ...imported, files: [...imported.files].sort((a, b) => a.path < b.path ? -1 : 1),
+    }, { op: 'import_environment_project', environmentId, authorized: true, path: 'project',
+      files: [{ path: 'README.md', content: 'Demo' }, { path: file, content: body }] })).toBe(true)
+    expect(JSON.stringify(sent).includes('excluded-canary-')).toBe(false)
     await dialog.getByRole('radio', { name: '导出目录' }).check()
     const read = button('读取并预览项目')
     await expect(read).toBeDisabled()
     await dialog.getByRole('checkbox', { name: /我授权将此目录/ }).check()
-    await read.click()
-    await expect(list).toContainText('2 个文件', { timeout: 60_000 })
-    expect(sent[1]).toEqual({ op: 'export_environment_project', environmentId, authorized: true, path: 'project' })
+    await submitDirectory(page, read, 'export_environment_project', () =>
+      expect(list).toContainText('2 个文件', { timeout: 60_000 }))
+    expect(isDeepStrictEqual(sent[1], { op: 'export_environment_project', environmentId, authorized: true, path: 'project' })).toBe(true)
     await list.getByRole('button', { name: /检查\.py/ }).click()
     await expect(list.getByLabel(/文件预览/)).toHaveValue(body)
     const saving = page.waitForEvent('download')
@@ -73,7 +114,7 @@ export async function transferProject(page: Page, host: string, environmentId: s
       "    assert z.read('project/README.md') == b'Demo'",
       '    assert z.read(sys.argv[2]) == sys.argv[3].encode()',
     ].join('\n'), await saved.path(), 'project/' + file, body])
-    expect(sent).toHaveLength(2)
+    expect(sent.length).toBe(2)
   } finally {
     page.off('request', listener)
   }

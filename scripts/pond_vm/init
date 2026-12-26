@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin:/usr/sbin
+/usr/bin/busybox --install -s /usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm /sys/fs/cgroup
+mount -t devpts -o gid=5,mode=620 devpts /dev/pts
+mount -t tmpfs -o nosuid,nodev,noexec,size=32M tmpfs /dev/shm
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+echo +pids > /sys/fs/cgroup/cgroup.subtree_control
+hostname pond
+ip link set lo up
+ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
+insmod /virtio_blk.ko
+chmod 1777 /tmp
+chown 1000:1000 /home/pond
+python3 -IBS /agent.py || true
+sync
+umount /workspace || true
+poweroff -f

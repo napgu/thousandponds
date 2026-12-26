@@ -62,6 +62,8 @@ export async function exerciseGuests(
   const random = randomUUID().slice(0, 12)
   const hardware = process.env.PONDS_VM_HARDWARE === '1'
   const accelerator = hardware ? process.platform === 'win32' ? 'whpx' : 'kvm' : 'tcg'
+  const started = Date.now()
+  const stage = (name: string) => console.log('[VM ' + accelerator + ' +' + Math.floor((Date.now() - started) / 1000) + 's] ' + name)
   const filename = 'probe-' + random + '.txt'
   const sentinel = join(root, 'host-' + random)
   writeFileSync(sentinel, 'host:' + random, { flag: 'wx' })
@@ -108,6 +110,7 @@ export async function exerciseGuests(
     expect(await (await command(req)).json()).toEqual({ ok: true, content })
   }
   await expect(button(page, '添加水系')).toBeVisible()
+  stage('启动两台虚拟机并检查并发上限')
   const a = await bindGuest(page, click, '甲潭', { hardware })
   await start()
   const b = await bindGuest(page, click, '乙潭', { hardware })
@@ -118,6 +121,7 @@ export async function exerciseGuests(
   await expect(page.getByRole('alert')).toContainText('最多运行两个环境')
   await deleteGuest(page, reserve.id, click)
   const [first, second] = await Promise.all([ready(a.id), ready(b.id)])
+  stage('已启动双机，检查授权范围和文件传输')
   expect(first.pid).not.toBe(second.pid)
   const send = { op: 'submit', assistantId: a.assistantId, sessionId: null, prompt: 'should not start',
     authorized: true, serviceId: (await snapshot()).assistants.find(owner => owner.id === a.assistantId)!.serviceId,
@@ -149,6 +153,7 @@ export async function exerciseGuests(
   await click(button(page, '确认导出到网页'), 'export_environment')
   await expect(page.getByLabel('导出内容')).toHaveValue('first-' + random)
   await transferProject(page, root, a.id, random)
+  stage('已核对目录清单与 ZIP 内容')
   const directory = { op: 'export_environment_project', environmentId: a.id, path: 'project', authorized: true }
   await refused({ ...directory, authorized: false })
   await refused({ ...directory, environmentId: b.id })
@@ -191,6 +196,7 @@ export async function exerciseGuests(
     await expect(page.getByRole('dialog')).toBeHidden()
   }
   await button(page, '乙潭').click()
+  stage('检查网页 Shell 和环境边界')
   await shell(second, 'second-' + random)
   await checkText(b.id, 'owner.txt', 'second-' + random)
   await checkText(a.id, 'owner.txt', 'first-' + random)
@@ -198,6 +204,7 @@ export async function exerciseGuests(
     environmentId: b.id, assistantId: b.assistantId, projectId: b.id, codexMode: 'manual', cols: 80, rows: 24 }
   await refused(api)
   await refused({ ...api, serviceId: randomUUID() })
+  stage('启动原版 Codex 交互终端')
   await button(page, '交互式 CLI · 专属环境').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('radio', { name: /内置 Codex/ }).check()
@@ -240,6 +247,7 @@ export async function exerciseGuests(
     expect(await current()).toMatchObject({ status: 'succeeded', result: expect.stringContaining(result), environmentId: a.id })
     await expect(page.locator('.history')).toContainText(result)
   }
+  stage('检查纯聊天与未授权写入')
   await page.getByLabel('任务文本').fill('VM CHAT')
   const chat = await click(button(page, '发送'), 'submit')
   await finished(chat.id, 'VM OK')
@@ -257,7 +265,30 @@ export async function exerciseGuests(
   await choose(combo(page, 'Codex 审批模式'), '手动审批')
   const write = await submit('VM WRITE ' + filename + ' ' + random)
   const requests = () => page.locator('.project-requests').getByRole('button').first()
-  await expect(requests()).toBeVisible({ timeout: 125_000 })
+  async function waitForApproval(root: string, action: string) {
+    stage('等待审批 · ' + action)
+    let diagnostic = ''
+    try {
+      await expect.poll(async () => {
+        const view = await snapshot()
+        const ids = new Set([root])
+        for (const id of ids) {
+          for (const child of view.tasks) if (child.parentId === id) ids.add(child.id)
+        }
+        const tasks = view.tasks.filter(t => ids.has(t.id))
+        // Synthetic results only. Never dump command envelopes or a full snapshot.
+        diagnostic = JSON.stringify(tasks.map(({ status, result }) => ({
+          status, result: result?.replace(/web-fixture-only-credential|vm-host-canary-only|[A-Za-z0-9_-]{32,}/g, '[redacted]').slice(0, 256),
+        })))
+        if (tasks.some(t => /^(failed|cancelled|interrupted)$/.test(t.status) ||
+          (t.id === root && t.status === 'succeeded'))) throw Error()
+        return view.projectApprovals?.some(item => ids.has(item.taskId)) && await requests().isVisible()
+      }, { timeout: 125_000 }).toBe(true)
+    } catch {
+      throw Error(action + ' 未能进入审批，任务状态和结果 ' + diagnostic)
+    }
+  }
+  await waitForApproval(write, '手动写入')
   const before = (await snapshot()).projectApprovals![0]
   await refused({ ...read, path: filename })
   const context = page.context()
@@ -266,20 +297,22 @@ export async function exerciseGuests(
   command = await reconnect(page)
   expect((await snapshot()).projectApprovals![0].id).toBe(before.id)
   await button(page, '甲潭').click()
-  async function approve() {
-    await requests().click({ timeout: 125_000 })
+  async function approve(id: string, action: string) {
+    await waitForApproval(id, action)
+    await requests().click()
     await expect(page.getByRole('dialog')).toContainText(a.id)
     await click(button(page, '仅批准这一次'), 'review_project')
   }
-  await approve()
+  await approve(write, '重连原审批单')
   await finished(write, 'VM OK')
   await checkText(a.id, filename, random)
   await refused({ ...read, environmentId: b.id, path: filename })
   const record = (await snapshot()).codexProcesses.find(p => p.taskId === write)
   expect(record).toMatchObject({ environmentId: a.id, source: 'bundled', pid: expect.any(Number) })
   const run = await submit('VM RUN pwd')
-  await approve()
+  await approve(run, '运行 pwd')
   await finished(run, '/workspace')
+  stage('停止并重启，检查来源和持久化')
   await open('甲潭')
   await stop()
   await close()
@@ -305,12 +338,13 @@ export async function exerciseGuests(
   await button(page, '新会话').click()
   await page.getByRole('checkbox', { name: '递归委派' }).check()
   const recursive = await submit('VM RECURSIVE leaf.txt ' + random)
-  await approve()
+  await approve(recursive, '递归叶任务')
   await finished(recursive, 'VM SUMMARY')
   const leaves = (await snapshot()).tasks.filter(t => t.parentId === recursive)
   expect(leaves.length).toBeGreaterThan(0)
   expect(leaves.every(t => t.environmentId === a.id)).toBe(true)
   await checkText(a.id, 'leaf.txt', random)
+  stage('取消活动任务并等待回收')
   await button(page, '新会话').click()
   const waiting = await submit('VM WAIT')
   await expect.poll(async () => (await snapshot()).codexProcesses.find(p => p.taskId === waiting)?.status, { timeout: 30_000 }).toBe('running')
@@ -318,6 +352,7 @@ export async function exerciseGuests(
   await expect.poll(async () => (await snapshot()).codexProcesses.find(p => p.taskId === waiting)?.endedAt, { timeout: 60_000 }).not.toBeNull()
   if (process.platform === 'linux') {
     // Only terminate the VM proven to be this fixture's own unique machine.
+    stage('模拟客机异常退出并恢复')
     const pid = restarted.pid!
     expect(realpathSync('/proc/' + pid + '/cwd')).toBe(realpathSync(join(data, 'environments-v1', a.id)))
     process.kill(pid, 'SIGKILL')
@@ -330,6 +365,7 @@ export async function exerciseGuests(
   }
   await open('甲潭')
   await stop()
+  stage('删除甲潭，检查历史会话、乙潭和宿主测试文件')
   await deleteGuest(page, a.id, click)
   if (await button(page, '另开会话').count() === 0) {
     await choose(combo(page, '选择会话'), /历史 · 专属环境 .*VM WAIT/)
@@ -347,4 +383,5 @@ export async function exerciseGuests(
   expect(last.trustedProjects).toEqual([])
   expect(JSON.stringify(last)).not.toContain('web-fixture-only-credential')
   expect(JSON.stringify(last)).not.toContain('vm-host-canary-only')
+  stage('已核验双机并清理')
 }

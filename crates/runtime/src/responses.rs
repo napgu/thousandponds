@@ -215,7 +215,7 @@ const PROJECT_TOOLS: &[Tool] = &[
     },
     Tool {
         name: "project_run",
-        description: "申请在单个目录的隔离副本上执行预设离线命令。多目录时加编号前缀，如 @1/node_build 检查第一个目录的 main.js 语法。",
+        description: "申请执行预设离线命令。本机使用项目副本，专属环境直接在持久工作区执行，pwd 仅限专属环境。多目录时加编号前缀，如 @1/node_build 检查第一个目录的 main.js 语法。",
         management: false,
         fields: &[("command", 32)],
     },
@@ -886,4 +886,130 @@ pub(crate) fn environment_response(
         return Err(protocol());
     }
     Ok(text.to_owned())
+}
+
+/// Do not let a VM wield the host's provider credential as an API proxy.
+/// The only permitted operation is stateless text inference with client tools.
+/// In particular, no stored prompts, file IDs, containers, remote MCP, search,
+/// conversation handles, or previous-response references cross this boundary.
+pub(crate) fn guest_payload(mut body: Value) -> Result<Value, TurnError> {
+    fn part(p: &Value) -> bool {
+        matches!(
+            p["type"].as_str(),
+            Some("input_text" | "output_text" | "summary_text")
+        ) && p["text"].is_string()
+    }
+    fn content(v: &Value) -> bool {
+        v.is_string() || v.as_array().is_some_and(|parts| parts.iter().all(part))
+    }
+    fn tool(t: &Value) -> bool {
+        match t["type"].as_str() {
+            Some("function" | "custom" | "local_shell") => true,
+            Some("namespace") => t["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().all(tool)),
+            _ => false,
+        }
+    }
+    let fields = body.as_object_mut().ok_or_else(protocol)?;
+    if [
+        "previous_response_id",
+        "conversation",
+        "prompt",
+        "file_ids",
+        "container",
+    ]
+    .iter()
+    .any(|k| fields.get(*k).is_some_and(|v| !v.is_null()))
+        || ["store", "background"]
+            .iter()
+            .any(|k| fields.get(*k).is_some_and(|v| v != false))
+    {
+        return Err(protocol());
+    }
+    fields.retain(|k, _| {
+        matches!(
+            k.as_str(),
+            "model"
+                | "input"
+                | "instructions"
+                | "tools"
+                | "tool_choice"
+                | "parallel_tool_calls"
+                | "reasoning"
+                | "text"
+                | "stream"
+                | "max_output_tokens"
+                | "include"
+        )
+    });
+    fields.insert("store".into(), json!(false));
+    if fields
+        .get("tools")
+        .is_some_and(|v| !v.as_array().is_some_and(|items| items.iter().all(tool)))
+        || fields
+            .get("tool_choice")
+            .is_some_and(|v| !matches!(v.as_str(), Some("auto" | "none" | "required")))
+        || fields.get("include").is_some_and(|v| {
+            !v.as_array()
+                .is_some_and(|items| items.iter().all(|i| i == "reasoning.encrypted_content"))
+        })
+    {
+        return Err(protocol());
+    }
+    for item in fields
+        .get_mut("input")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(protocol)?
+    {
+        let ok = match item["type"].as_str() {
+            None | Some("message") => item["role"].is_string() && content(&item["content"]),
+            Some("function_call" | "custom_tool_call" | "local_shell_call") => {
+                item["call_id"].is_string()
+            }
+            Some(
+                "function_call_output" | "custom_tool_call_output" | "local_shell_call_output",
+            ) => content(&item["output"]),
+            Some("reasoning") => item["summary"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().all(part)),
+            _ => false,
+        };
+        if !ok {
+            return Err(protocol());
+        }
+        item.as_object_mut().ok_or_else(protocol)?.remove("id");
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod guest_policy {
+    use super::*;
+    #[test]
+    fn only_accept_stateless_text_and_client_tools() {
+        let body = json!({"model":"test","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"tools":[{"type":"function","name":"project_list"}],"stream":true});
+        assert_eq!(guest_payload(body.clone()).unwrap()["store"], false);
+        for (field, value) in [
+            ("previous_response_id", json!("resp")),
+            ("conversation", json!({"id":"old"})),
+            ("store", json!(true)),
+            ("prompt", json!({"id":"existing"})),
+            ("background", json!(true)),
+            ("tools", json!([{"type":"web_search"}])),
+            (
+                "tools",
+                json!([{"type":"mcp","server_url":"https://gateway.example.invalid/"}]),
+            ),
+            ("input", json!([{"type":"item_reference","id":"old"}])),
+            (
+                "input",
+                json!([{"role":"user","content":[{"type":"input_file","file_id":"old"}]}]),
+            ),
+        ] {
+            let mut request = body.clone();
+            request[field] = value;
+            assert!(guest_payload(request).is_err(), "{field}");
+        }
+    }
 }

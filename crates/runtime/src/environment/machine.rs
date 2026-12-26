@@ -22,6 +22,7 @@ mod linux;
 mod tests;
 mod wire;
 
+const BUSY: &str = "专属环境繁忙，请稍后重试。";
 const OFFLINE: &str = "专属环境已停止或连接已断开。请检查环境后重新启动。";
 const STARTUP: &str = "QEMU 未能启动。请检查加速器、QEMU 依赖、虚拟机权限与可用内存。";
 const THREAD: &str = "无法分配虚拟机管理线程。请停止其他环境后重试。";
@@ -118,7 +119,7 @@ impl Machine {
                 response,
             })
             .map_err(|err| match err {
-                mpsc::TrySendError::Full(_) => "专属环境繁忙，请稍后重试。",
+                mpsc::TrySendError::Full(_) => BUSY,
                 mpsc::TrySendError::Disconnected(_) => OFFLINE,
             })?;
         match rx.recv_timeout(timeout) {
@@ -132,6 +133,21 @@ impl Machine {
                     mpsc::RecvTimeoutError::Disconnected => OFFLINE,
                 }
                 .into())
+            }
+        }
+    }
+
+    // A cleanup request may not be discarded on queue saturation. The
+    // bounded command RPCs kill a stalled VMM and release the queue.
+    pub(super) fn close(&self, id: uuid::Uuid) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.call(json!({"op":"close","session":id}), Duration::from_secs(10)) {
+                Ok(_) => return Ok(()),
+                Err(e) if e == BUSY && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(25))
+                }
+                Err(e) => return Err(e),
             }
         }
     }
@@ -198,7 +214,7 @@ fn supervise(
             &mut boot.command,
             windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
         )
-        .map_err(|_| STARTUP.to_string())
+        .map_err(|e| format!("{STARTUP} {e}"))
     });
     #[cfg(not(windows))]
     let spawned = spawn(&mut boot.command);

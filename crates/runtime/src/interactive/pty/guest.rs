@@ -80,7 +80,7 @@ impl Remote {
 }
 impl Drop for Remote {
     fn drop(&mut self) {
-        let _ = self.send(json!({"op":"close"}));
+        let _ = self.vm.close(self.id);
     }
 }
 
@@ -141,6 +141,7 @@ impl Terminals {
                     "model_providers.ponds.stream_max_retries=0",
                     r#"cli_auth_credentials_store="ephemeral""#,
                     r#"history.persistence="none""#,
+                    r#"web_search="disabled""#,
                     "analytics.enabled=false",
                     "check_for_update_on_startup=false",
                     r#"shell_environment_policy.inherit="none""#,
@@ -201,8 +202,10 @@ impl Terminals {
                             if body["model"] != service.service.model {
                                 return Err(INVALID.into());
                             }
+                            let body = crate::responses::guest_payload(body.take())
+                                .map_err(|_| INVALID)?;
                             let body = runtime
-                                .environment_response(&service.service, &key, body)
+                                .environment_response(&service.service, &key, &body)
                                 .map_err(|_| "专属环境模型请求失败。")?;
                             remote.send(json!({"op":"reply","status":200,"body":body}))?;
                         }

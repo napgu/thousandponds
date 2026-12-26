@@ -34,7 +34,7 @@ struct Session(Arc<Guest>, Uuid);
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.0.call(json!({"op":"close","session":self.1}));
+        let _ = self.0.close(self.1);
     }
 }
 
@@ -130,6 +130,7 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Option<String>> {
                         {
                             return Err(invalid());
                         }
+                        let body = crate::responses::guest_payload(body)?;
                         job.runtime
                             .ok_or_else(invalid)?
                             .environment_response(service, job.key, &body)

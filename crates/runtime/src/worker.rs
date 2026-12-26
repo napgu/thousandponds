@@ -349,6 +349,11 @@ impl State {
     fn execute(&self, lease: &Lease) -> Result<Option<String>, TurnError> {
         self.check(lease)?;
         if lease.task.backend != Backend::Responses {
+            if lease.task.environment_id.is_some() {
+                return Err(TurnError::Failed(
+                    "专属环境禁止调用宿主机 CLI，请改用环境终端。".into(),
+                ));
+            }
             self.store
                 .record(lease, "cli", "正在调用本机工具")
                 .map_err(storage)?;

@@ -29,7 +29,8 @@ const STORAGE: &str = "无法核对专属环境的私有目录或数据盘，请
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    CreateEnvironment {
+    #[serde(rename = "create_environment")]
+    Create {
         assistant_id: String,
         accelerator: String,
         cpus: u32,
@@ -40,23 +41,24 @@ pub(crate) enum Request {
         #[serde(default)]
         trusted_test: bool,
     },
-    StartEnvironment {
-        environment_id: String,
-    },
-    StopEnvironment {
-        environment_id: String,
-    },
-    DeleteEnvironment {
+    #[serde(rename = "start_environment")]
+    Start { environment_id: String },
+    #[serde(rename = "stop_environment")]
+    Stop { environment_id: String },
+    #[serde(rename = "delete_environment")]
+    Delete {
         environment_id: String,
         confirm_id: String,
     },
-    ImportEnvironment {
+    #[serde(rename = "import_environment")]
+    Import {
         environment_id: String,
         path: String,
         content: String,
         authorized: bool,
     },
-    ExportEnvironment {
+    #[serde(rename = "export_environment")]
+    Export {
         environment_id: String,
         path: String,
         authorized: bool,
@@ -71,6 +73,9 @@ pub(crate) struct Guest {
 impl Guest {
     pub fn call(&self, request: Value) -> Result<Value, String> {
         self.machine.call(request, Duration::from_secs(30))
+    }
+    pub fn close(&self, id: Uuid) -> Result<(), String> {
+        self.machine.close(id)
     }
     pub fn running(&self) -> bool {
         self.machine.running()
@@ -139,6 +144,22 @@ fn platform_ok(accel: &str) -> bool {
 }
 
 impl Manager {
+    // Do not hold a capacity reservation or installation lock forever after
+    // a crash. Keep any unfinished lease pinned to its original generation.
+    fn states(&self) -> Result<std::sync::MutexGuard<'_, HashMap<String, State>>, String> {
+        let mut all = self.states.lock().map_err(|_| UNAVAILABLE)?;
+        for state in all.values_mut() {
+            if let State::Running(g, _) = state
+                && Arc::strong_count(g) == 1
+                && !g.running()
+            {
+                *state =
+                    State::Failed("QEMU 意外退出。请检查内存和磁盘，重启后核对工作区。".into());
+            }
+        }
+        Ok(all)
+    }
+
     pub fn init(&self, dir: &Path) -> Result<(), String> {
         self.path
             .set(
@@ -169,7 +190,7 @@ impl Manager {
 
     pub fn snapshot(&self, db: &Store, view: &mut Value) -> Result<(), String> {
         let configs = db.environments().map_err(|e| e.to_string())?;
-        let all = self.states.lock().map_err(|_| UNAVAILABLE)?;
+        let all = self.states()?;
         let mut items = Vec::new();
         for config in configs {
             let mut item = json!(config);
@@ -199,7 +220,7 @@ impl Manager {
     }
 
     pub fn active(&self) -> bool {
-        self.states.lock().map_or(true, |all| {
+        self.states().map_or(true, |all| {
             all.values().any(|s| !matches!(s, State::Failed(_)))
         })
     }
@@ -217,16 +238,16 @@ impl Manager {
         use Request::*;
         let _guard = self.changes.lock().map_err(|_| BUSY)?;
         let id = match &req {
-            CreateEnvironment { .. } => None,
-            StartEnvironment { environment_id }
-            | StopEnvironment { environment_id }
-            | DeleteEnvironment { environment_id, .. }
-            | ImportEnvironment { environment_id, .. }
-            | ExportEnvironment { environment_id, .. } => Some(environment_id),
+            Create { .. } => None,
+            Start { environment_id }
+            | Stop { environment_id }
+            | Delete { environment_id, .. }
+            | Import { environment_id, .. }
+            | Export { environment_id, .. } => Some(environment_id),
         };
         let configs = db.environments().map_err(|e| e.to_string())?;
         let Some(id) = id else {
-            let CreateEnvironment {
+            let Create {
                 assistant_id,
                 accelerator,
                 cpus,
@@ -269,9 +290,9 @@ impl Manager {
         let id = id.clone();
         let config = configs.into_iter().find(|c| c.id == id).ok_or(INVALID)?;
         match req {
-            StartEnvironment { .. } => self.start(config, db, bundle)?,
-            StopEnvironment { .. } => {
-                let mut states = self.states.lock().map_err(|_| BUSY)?;
+            Start { .. } => self.start(config, db, bundle)?,
+            Stop { .. } => {
+                let mut states = self.states()?;
                 match states.get(&id) {
                     Some(State::Running(g, _)) => {
                         if Arc::strong_count(g) > 1
@@ -286,11 +307,11 @@ impl Manager {
                 }
                 states.remove(&id);
             }
-            DeleteEnvironment { confirm_id, .. } => {
+            Delete { confirm_id, .. } => {
                 if id != confirm_id {
                     return Err(INVALID.into());
                 }
-                let mut states = self.states.lock().map_err(|_| BUSY)?;
+                let mut states = self.states()?;
                 if matches!(
                     states.get(&id),
                     Some(State::Running(..) | State::Starting(_))
@@ -309,7 +330,7 @@ impl Manager {
                 states.remove(&id);
                 fs::remove_dir_all(&tomb).map_err(|_|"已解除绑定，但磁盘文件清理失败，请检查 environments-v1 下的 removed 目录。")?;
             }
-            ImportEnvironment {
+            Import {
                 path,
                 content,
                 authorized: true,
@@ -319,7 +340,7 @@ impl Manager {
                 self.guest(&id)?
                     .call(json!({"op":"put","path":path,"content":content,"before":null}))?;
             }
-            ExportEnvironment {
+            Export {
                 path,
                 authorized: true,
                 ..
@@ -361,7 +382,7 @@ impl Manager {
         };
         let states = self.states.clone();
         let id = c.id.clone();
-        let mut all = self.states.lock().map_err(|_| BUSY)?;
+        let mut all = self.states()?;
         if let Some(State::Running(g, _)) = all.get(&id) {
             if g.running() || Arc::strong_count(g) > 1 {
                 return Err(BUSY.into());

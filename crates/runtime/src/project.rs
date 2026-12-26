@@ -432,11 +432,42 @@ impl Job<'_> {
                 "taskId":self.lease.task.id,"path":label,"action":fixed,"detail":format!("仅在专属 Linux 环境的 /workspace 执行 {fixed}。"),
                 "risk":"程序可能执行项目脚本并修改环境内数据。无宿主挂载、外网或端口转发。"
             }))?;
-            permit.check(self)?;
-            self.record_project(&format!("环境 {env} 执行 {fixed}"))?;
-            let result = text(request(json!({"op":"run","command":fixed}))?)?;
-            self.check()?;
-            return Ok(result);
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            use std::time::{Duration, Instant};
+            let session = Uuid::new_v4();
+            {
+                let _lock = self.projects.edits.lock().map_err(|_| invalid())?;
+                permit.check(self)?;
+                self.record_project(&format!("环境 {env} 执行 {fixed}"))?;
+                request(json!({"op":"open","kind":"run","session":session,"command":fixed}))?;
+            }
+            let run = || {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let mut bytes = Vec::new();
+                while Instant::now() < deadline {
+                    permit.check(self)?;
+                    let frame = request(json!({"op":"poll","session":session}))?;
+                    let chunk = STANDARD
+                        .decode(frame["data"].as_str().ok_or_else(invalid)?)
+                        .map_err(|_| invalid())?;
+                    if bytes.len() + chunk.len() > 65536 {
+                        return Err(TurnError::Failed("命令输出超过 64 KiB。".into()));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                    if frame["exited"] == true {
+                        let code = frame["code"].as_i64().ok_or_else(invalid)?;
+                        let result = format!("exit={code}\n{}", String::from_utf8_lossy(&bytes));
+                        self.protect(&result)?;
+                        self.record_project(&format!("环境 {env} 命令退出码 {code}"))?;
+                        return Ok(result);
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                Err(TurnError::Failed("环境命令超过 20 秒，已请求停止。".into()))
+            };
+            let result = run();
+            guest.close(session).map_err(TurnError::Interrupted)?;
+            return result;
         }
         let path = args["path"].as_str().ok_or_else(invalid)?;
         self.protect(path)?;

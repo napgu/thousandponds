@@ -100,8 +100,8 @@ fn invoke(db: &Connection, actor: &Task, config: &Service, action: Action) -> Re
         TaskStatus { task_id } => {
             let allowed: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1
-                AND initiator_id=?2 AND service_id=?3)",
-                [&task_id, owner, &config.id],
+                AND initiator_id=?2 AND service_id=?3 AND environment_id IS ?4)",
+                (&task_id, owner, &config.id, &actor.environment_id),
                 |r| r.get(0),
             )?;
             require(allowed, "只能查看自己在当前授权下分派的任务")?;

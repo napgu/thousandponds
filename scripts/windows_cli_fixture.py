@@ -1,19 +1,25 @@
 """Stage pinned, unexecuted native distributions only on the ephemeral CI runner."""
+import argparse
 import base64
+import importlib.util
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import sys
 import tarfile
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 
+spec = importlib.util.spec_from_file_location("codex", Path(__file__).with_name("prepare_codex.py"))
+codex = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(codex)
+
 # Registry integrity and both npm signatures were checked when pinning these.
 PACKAGES = (
-    ("@openai/codex", "0.178.0-win32-x64", "@openai/codex-win32-x64",
-     "/U9I4O4fMDw6NHxvFhgtWnE0LVnQHIOz/dE8ktVFCH/K6dE/3AeDTa2/02KJ9/Itle7zxIyTjYepypJJmLnzAg=="),
+    ("@openai/codex", f"{codex.version('win32-x64')}-win32-x64", "@openai/codex-win32-x64",
+     codex.PINS["platforms"]["win32-x64"]["sha512"]),
     ("@anthropic-ai/claude-code-win32-x64", "2.1.351", "@anthropic-ai/claude-code-win32-x64",
      "mmG7/OsMRturMyFpJQZ1EcTpXwWSLLoEnFI69XGgtcyR9S9Hl7xsAQwyh7BE1nuYv19BOA2J08o6mIpNm/7QfA=="),
     ("@opencode/cli-windows-x64", "2.6.1", "@opencode/cli-windows-x64",
@@ -49,10 +55,22 @@ if __name__ == "__main__":
     if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("For disposable Windows GitHub Actions runners only")
     modules = Path(os.environ["APPDATA"]) / "npm" / "node_modules"
-    packages = PACKAGES[:1] if sys.argv[1:] == ["--codex-only"] else PACKAGES
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--codex-only", action="store_true")
+    parser.add_argument("--bundle", action="store_true",
+                        help="Also stage the verified x64 bundle for Windows 11 emulation")
+    args = parser.parse_args()
+    packages = PACKAGES[:1] if args.codex_only else PACKAGES
     for name, version, target, integrity in packages:
         file = f"{name.split('/')[-1]}-{version}.tgz"
-        with TemporaryFile() as tar:
-            with urlopen(f"https://registry.npmjs.org/{name}/-/{file}", timeout=90) as src:
-                shutil.copyfileobj(src, tar)
-            unpack(tar, modules / target, integrity)
+        with TemporaryDirectory() as directory:
+            archive = Path(directory) / file
+            if name == "@openai/codex":
+                codex.download(archive, "win32-x64", codex.PINS["platforms"]["win32-x64"]["archiveSize"])
+                if args.bundle:
+                    codex.prepare(codex.DEST, "win32-x64", archive=archive)
+            else:
+                with urlopen(f"https://registry.npmjs.org/{name}/-/{file}", timeout=90) as src, archive.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+            with archive.open("rb") as tar:
+                unpack(tar, modules / target, integrity)

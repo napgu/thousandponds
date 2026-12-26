@@ -90,6 +90,34 @@ fn selection_and_full_access_cannot_be_inferred_or_forged() {
     assert_eq!(c.snapshot()["tasks"], json!([]));
 }
 
+#[test]
+fn terminal_requires_trust_and_spends_the_selection_only_on_a_valid_launch() {
+    let c = Case::new();
+    let roots = folders(&c);
+    let selection = c.app.select_projects(&roots).unwrap();
+    let req = json!({"op":"terminal_open","projectId":selection["id"], "backend":"codex",
+        "mode":"login","source":"bundled","cols":80,"rows":24,"authorized":true});
+    assert_eq!(c.app.dispatch(req.clone())["ok"], false);
+    super::super::confirm_project(&c.app, &selection);
+    let mut invalid = req.clone();
+    invalid["codexMode"] = json!("full_access");
+    assert_eq!(c.app.dispatch(invalid)["ok"], false);
+    // The isolated test owner has no packaged terminal. A real launch failure
+    // consumes authorization, while invalid input above must not have done so.
+    let failure = c.app.dispatch(req.clone());
+    assert_eq!(failure["ok"], false);
+    assert!(
+        failure["error"]
+            .as_str()
+            .unwrap()
+            .contains("目录授权已使用")
+    );
+    let expired = c.app.dispatch(req);
+    assert_eq!(expired["ok"], false);
+    assert_ne!(expired["error"], failure["error"]);
+    assert_eq!(c.snapshot()["tasks"], json!([]));
+}
+
 fn owner_question(c: &Case, id: &Value, expected: &str, answer: &str) {
     let view =
         c.wait(|v| v["projectApprovals"][0].is_object() || task(v, id)["status"] != "running");
@@ -254,7 +282,7 @@ fn bundled_access_modes_and_interaction() {
 }
 
 #[test]
-#[ignore = "requires the verified native Codex 0.178.0 distribution"]
+#[ignore = "requires the verified native Codex 0.180.0 distribution"]
 fn local_access_modes_and_interaction() {
     #[cfg(unix)]
     super::super::with_local_codex(
@@ -421,4 +449,86 @@ fn child_inherits_both_folders_but_a_queued_follow_up_inherits_neither() {
     assert_eq!(task(&view, &queued)["codexMode"], "auto_review");
     assert_eq!(task(&view, &queued)["assistantInteraction"], false);
     assert_eq!(fs::read_to_string(roots[1].join("main.js")).unwrap(), AFTER);
+}
+
+/// Use the same contract as Web submit. Exercise the pinned process, not an
+/// implementation of the Codex RPC server. Only the upstream SSE is scripted.
+#[test]
+#[ignore = "requires the packaged Codex executable"]
+fn recursive_leaf_creates_edits_and_reads_back_a_new_file_in_the_selected_cwd() {
+    let c = Case::new();
+    let roots = folders(&c);
+    // The host trusts a path for the task. Do not import that path's Codex
+    // settings or instructions into the isolated provider profile.
+    fs::create_dir(roots[0].join(".codex")).unwrap();
+    fs::write(
+        roots[0].join(".codex/config.toml"),
+        "model_provider = \"unrelated\"\n",
+    )
+    .unwrap();
+    fs::write(roots[0].join("AGENTS.md"), SENTINEL).unwrap();
+    let mut request = request(&c, &roots, "auto_review", false);
+    request["recursive"] = json!(true);
+    #[cfg(feature = "local-ipc")]
+    assert!(crate::app::browser_command_allowed(&request));
+    let id = send(&c.app, request)["id"].take();
+    let (planning, plan) = c.next();
+    assert!(plan.get("tools").is_none());
+    super::compact(planning, r#"{"kind":"leaf","reason":"独立编辑示例"}"#);
+    let (mut socket, first) = c.next();
+    native::assert_owner_input_request(&first);
+    assert!(!native::has_tool(&first, "delegate"));
+    let initial = c.snapshot();
+    assert_eq!(task(&initial, &id)["phase"], "leaf");
+    let process = &initial["codexProcesses"][0];
+    assert!(process["pid"].is_number());
+    assert_eq!(process["projectRootCount"], 2);
+    assert_eq!(process["cliVersion"], initial["codexVersion"]);
+    assert_eq!(initial["codexVersion"], crate::cli::codex_version());
+    let name = format!("新文件 {}.txt", uuid::Uuid::new_v4().simple());
+    let relative = format!("@1/{name}");
+    let file = roots[0].join(&name);
+    assert!(!file.exists());
+    for i in 0..2 {
+        let write = format!("write-{i}");
+        let read = format!("read-{i}");
+        let text = format!("第 {i} 次内容 {}\n", uuid::Uuid::new_v4());
+        native::call(
+            socket,
+            MODEL,
+            &write,
+            "project_write",
+            json!({"path":relative,"content":text}),
+        );
+        let (stream, result) = c.next();
+        assert!(native::output(&result, &write).contains(&name));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(!roots[1].join(&name).exists());
+        native::call(
+            stream,
+            MODEL,
+            &read,
+            "project_read",
+            json!({"path":relative}),
+        );
+        let (stream, result) = c.next();
+        assert_eq!(native::output(&result, &read), text);
+        socket = stream;
+    }
+    native::call(
+        socket,
+        MODEL,
+        "guidance",
+        "ask_guidance",
+        json!({"question":QUESTION}),
+    );
+    owner_question(&c, &id, QUESTION, ANSWER);
+    let (socket, result) = c.next();
+    assert!(native::output(&result, "guidance").contains(ANSWER));
+    assert_eq!(c.snapshot()["codexProcesses"][0]["pid"], process["pid"]);
+    native::text(socket, "完成读写");
+    let done = c.finished(&id, "succeeded");
+    assert_eq!(done["codexProcesses"].as_array().unwrap().len(), 1);
+    assert_eq!(done["codexProcesses"][0]["exitCode"], 0);
+    assert!(!done.to_string().contains("次内容"));
 }

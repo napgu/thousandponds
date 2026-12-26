@@ -1,14 +1,14 @@
 # 内置 Codex 助手
 
-桌面安装包自带 Codex CLI 0.178.0。**选择 OpenAI Responses 时，所选 Codex 直接向绑定的供应商发起推理请求。** 选择 OpenAI Chat Completions 或 Claude Messages 时，千潭阁在本机转换协议。三种方式都使用助手选定的模型和供应商凭证，无需另装 Codex、登录 ChatGPT 或运行常驻服务器。
+本分支的 Windows 和 Linux 安装包及本地双进程包自带 [Codex CLI 0.180.0](../codex-distribution.md)。**选择 OpenAI Responses 时，所选 Codex 直接向绑定的供应商发起推理请求。** 选择 OpenAI Chat Completions 或 Claude Messages 时，千潭阁在本机转换协议。三种方式都使用助手选定的模型和供应商凭证，无需另装 Codex、登录 ChatGPT 或运行常驻服务器。
 
 ## 选择来源与查看进程
 
-「全局设置 → 助手 Codex 来源」默认为内置。若选择本机，需预先安装受支持平台的原版 Codex 0.178.0。后台沿用原生程序查找和校验规则，无法通过脚本、任意路径或其他版本启动。所选程序缺失、校验不通过时停止，并提示检查安装。两种来源都沿用千潭阁的授权、隔离和计费设置，均不使用个人 CLI 登录。
+「全局设置 → 助手 Codex 来源」默认为内置。若选择本机，需预先安装与本平台清单一致的原版 Codex。后台沿用原生程序查找和校验规则，无法通过脚本、任意路径或其他版本启动。所选程序缺失、校验不通过时停止，并提示检查安装。两种来源都沿用千潭阁的授权、隔离和计费设置，均不使用个人 CLI 登录。
 
 - **助手模型服务**在每次领取任务准备启动时读取设置。正在执行的进程不变，重试和分派后恢复会启动新进程。
 - **Codex 单次文本**在提交授权时固定来源和程序，排队后改设置也不会改动这次授权。此入口在 Linux、macOS 上可用，沿用单次模型和密钥、空目录和只读沙箱。
-- **交互式 CLI**仍由用户单独选择项目、授权并启动本机程序。助手不会代开终端。Claude Code 和 OpenCode 的选择方式不变。
+- **本人操作的原版终端**单独选择项目、授权和连接方式。原桌面版 Codex 遵循全局程序来源，网页终端按次选择内置或本机。可保留原 CLI 登录，也可使用本次独立 API。助手不会代开终端或代答登录。Claude Code 和 OpenCode 使用各自的本机程序。
 
 在「我的水系」展开助手，找到与下级助手并列的「Codex 进程 #编号」。普通任务和递归叶子的进程都列在实际执行助手下。只负责拆分或汇总的任务不会生成进程节点。侧栏顶部的「Codex 进程」汇总所有助手的记录，也包括正在启动和未能确认启动的尝试。
 
@@ -53,7 +53,7 @@
 
 报错时请提供应用版本、时间和时区、阶段、协议、模型及脱敏后的错误提示。如显示「客户端请求 ID」，可请供应商按 `X-Client-Request-Id` 查找本次请求。该编号由千潭阁随机生成，能否查询取决于网关。请勿发送密钥、服务地址、项目路径或原始响应。
 
-拆分与汇总的 Responses 流已经通过 `response.output_item.done` 给出完整助手正文时，后台兼容 [Codex 0.178.0 的精简结束事件](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/codex-api/src/sse/responses.rs#L851-L883)，即 `response.completed` 中的 `response` 只有 ID。单独的 `[DONE]` 不能确认完成。非流式 JSON 仍需明确返回 `status: "completed"`。拆分判断还须符合规定的 JSON 结构，失败后不会自动改由叶子执行。
+拆分与汇总的 Responses 流已经通过 `response.output_item.done` 给出完整助手正文时，后台兼容 [Codex 0.180.0 的精简结束事件](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-api/src/sse/responses.rs#L851-L883)，即 `response.completed` 中的 `response` 只有 ID。单独的 `[DONE]` 不能确认完成。非流式 JSON 仍需明确返回 `status: "completed"`。拆分判断还须符合规定的 JSON 结构，失败后不会自动改由叶子执行。
 
 管理和分派任务需要模型支持函数调用。对要求在工具回合回传明文 `reasoning_content` 的 Chat Completions 服务，请使用非思考模式或兼容模型。千潭阁的协议转换不会保存或回传明文推理。
 
@@ -88,7 +88,7 @@ Codex 的[自动审核](https://learn.chatgpt.com/docs/sandboxing/auto-review)�
 - 默认勾选「允许助手进行交互」。当前助手依据任务和已授权限，用同一模型服务回答可判断的技术问题。直属上级在具有同一任务上下文和同一服务授权时可提供指导。有疑问时附上建议，交给自己的上级。没有对应任务或服务权限的层级只转交，不向其模型发送内容。上级通过原服务做无工具审阅，不开开发终端。每次审阅可能产生模型费用。
 - 需要你决定时，只有所属水系的源泉会在「根助手待办」中展示问题。点击对应项可核对发件助手、任务和会话、问题、各级建议、接收答复的服务及截止时间。选择「稍后处理」不会批准操作。答复限 2000 字，仅作技术指导。不要填入密码、密钥或其他敏感信息。
 - 关闭「允许助手进行交互」后，技术问题直接交给你。开关不改变沙箱、审批模式或项目权限。启用「完全自主模式」时，根助手可让本树已有的直属下级根据现有资料再核对一次。新任务无法判断时仍会上报给你。两项设置都不能代替用户授权。
-- Responses 直连还可能收到 Codex 原生提问。Codex 0.178.0 没有能可靠区分技术建议和授权的原生问题类型，并可能将答复视为对相关操作的同意。因此即使开启助手交互，原生问题也始终由你作答。任务记录会分别标明「Codex 原生询问」和「技术询问」。回复不会扩大千潭阁的项目范围或绕过手动审批。选项文字来自模型，请核对后输入答案。涉及秘密、过期、格式异常或不支持的请求会停止。
+- Responses 直连还可能收到 Codex 原生提问。Codex 0.180.0 没有能可靠区分技术建议和授权的原生问题类型，并可能将答复视为对相关操作的同意。因此即使开启助手交互，原生问题也始终由你作答。任务记录会分别标明「Codex 原生询问」和「技术询问」。回复不会扩大千潭阁的项目范围或绕过手动审批。选项文字来自模型，请核对后输入答案。涉及秘密、过期、格式异常或不支持的请求会停止。
 - 在途待办由后台持有。关闭窗口再打开或刷新界面可继续处理。等待用户答复期间原任务仍占一个运行名额。单项待办十分钟后失效。拒绝、取消、后台退出、原进程退出或租约失效后不能再提交旧回复。后台重启不会重放旧询问，非项目任务中断后需手动核对并重试。重试不会恢复旧授权。
 - 对话和任务记录保留审阅进度。任务详情的「近期审阅」可展开查看建议，后台仅在内存保留最近 64 项。SQLite 只记录请求关联、调用编号摘要和处理状态等审计信息。模型可能在建议或最终回复中引用代码、问题和答案，最终回复仍按原规则保存在本机。
 
@@ -109,6 +109,8 @@ Codex 的[自动审核](https://learn.chatgpt.com/docs/sandboxing/auto-review)�
 信任覆盖实际目录及其所有子目录。例如，信任 `work` 后再选 `work/demo` 不会重复询问。旁边的 `work-old` 不继承这份信任，`work/link` 指向外部的目录也不继承。目标发生变化时需重新选择，千潭阁按新的实际目标判断是否需要确认。如果文件系统既不提供目录编号也不提供创建时间，千潭阁无法确认目录是否被替换，下次选择时会再次询问。
 
 桌面助手、桌面交互式 CLI 的目录选择器和本地执行端共用当前用户的本机配置。重启后保留你明确确认过的目录，旧版选择记录不会自动获得信任。在「全局设置 → 已信任的项目目录」点「撤销信任」，后续选择和提交将按剩余记录判断。要停止已提交的任务，请单独取消任务。
+
+选择时，[系统访问预检](../../crates/runtime/src/project/access.rs)分别查询能否进入、列举和创建文件。未知结果不作为拒绝依据。能创建文件也不保证能覆盖已有文件，限制可能来自文件本身、只读挂载或访问控制列表。原版 CLI 可另行提示确认信任。
 
 信任不会提交任务、改变 Codex 沙箱或启用 Full Access。只选 `work/demo` 时，本次项目工具的范围限于 `work/demo`。实际读写和执行仍取决于系统权限、审批模式和平台能力。
 
@@ -136,9 +138,11 @@ Codex 的[自动审核](https://learn.chatgpt.com/docs/sandboxing/auto-review)�
 
 ### 接口选择与复核
 
-固定版 [Codex app-server](https://developers.openai.com/codex/app-server/) 在空目录内运行。使用 `thread/start` 提供本轮动态工具，`item/tool/call` 交付完整结构化调用。助手没有通用 shell。桌面后端逐次校验身份、权限和参数。内置与本机来源均须通过相同版本校验。直接开启原生 `workspace-write` 不能单独约束读取范围、审批对象和工具参数，因此执行命令时另起同版 [Codex 0.178.0 的 sandbox 子命令](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/cli/src/debug_sandbox.rs)，参数由程序固定。
+固定版 [Codex app-server](https://developers.openai.com/codex/app-server/) 从隔离的空目录启动。普通任务和递归叶子在 `thread/start` 时将首个已授权目录设为实际工作目录 `cwd`。所有目录按选择顺序进入 `runtimeWorkspaceRoots`。工作区沙箱隐含允许主目录写入，所以 `writableRoots` 只列其他目录。后台逐项核对回执，不匹配就停止。
 
-[官方权限配置](https://developers.openai.com/codex/permissions/)使用 `:minimal` 只读系统资源，仅允许写入临时工作区并关闭网络。Linux 还需允许读取已校验的 Codex 二进制本身。Windows 显式指定 MXC。命令启动前先运行固定的无副作用检查，确认系统可以启动沙箱。代码见[项目授权](../../crates/runtime/src/project.rs)、[目录与文件检查](../../crates/runtime/src/project/files.rs)和[离线执行](../../crates/runtime/src/project/sandbox.rs)。
+同一次请求提供本轮动态工具，`item/tool/call` 交付完整结构化调用。助手没有通用 shell。桌面后端逐次校验身份、权限和参数。内置与本机来源均须通过相同版本校验。直接开启原生 `workspace-write` 不能单独约束读取范围、审批对象和工具参数，因此执行命令时另起同版 [Codex 0.180.0 的 sandbox 子命令](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/cli/src/debug_sandbox.rs)，参数由程序固定。
+
+[官方权限配置](https://developers.openai.com/codex/permissions/)使用 `:minimal` 只读系统资源，仅允许写入临时工作区并关闭网络。Linux 还需要系统 Bubblewrap、用户命名空间支持及读取已校验的 Codex 二进制本身的权限。Windows 显式指定 MXC。命令启动前先运行固定的无副作用检查，确认系统可以启动沙箱。代码见[项目授权](../../crates/runtime/src/project.rs)、[目录与文件检查](../../crates/runtime/src/project/files.rs)和[离线执行](../../crates/runtime/src/project/sandbox.rs)。
 
 ## 递归委派
 
@@ -155,7 +159,7 @@ Codex 的[自动审核](https://learn.chatgpt.com/docs/sandboxing/auto-review)�
 ## 引擎和数据边界
 
 - 桌面后台默认只使用随应用分发的固定程序。显式选择本机后才查找已安装的程序。启动前核对摘要，缺失或不符会停止任务。不会自动改换来源、个人订阅或供应商。安装包构建、版本校验及许可见[打包说明](../../scripts/CODEX.md)。
-- [执行器](../../crates/runtime/src/agent.rs)每次领取任务后创建隔离的临时配置和空工作目录，启动 `codex app-server --stdio`。进程以只读设置启动，临时线程按本次选择核实权限后才发送任务。未选项目时工作区只有空的临时目录。通用 shell、联网搜索、插件和内建任务分派均禁用。手动打开的交互式终端和单次文本工具各自独立，无法由模型触发。
+- [执行器](../../crates/runtime/src/agent.rs)每次领取任务后创建隔离的临时配置和空工作目录，启动 `codex app-server --stdio`。进程以只读设置启动，临时线程切换到本次主目录并核实权限后才发送项目任务。未选项目时工作区只有空的临时目录。通用 shell、联网搜索、插件和内建任务分派均禁用。手动打开的交互式终端和单次文本工具各自独立，无法由模型触发。
 - **Responses 直连**。运行时从系统凭证库读取密钥，核对原有地址及模型绑定，通过本次 Codex 子进程的环境变量 `PONDS_TOKEN` 传入。命令行只指定变量名。密钥不会写入用户的 Codex 配置。请保护本机账户，避免分享进程环境、崩溃转储或含敏感信息的诊断记录。
 - [直连执行器](../../crates/runtime/src/agent/native.rs)通过临时模型配置 `model_catalog_json` 原样传入模型 ID，锁定 `shell_type=disabled`。应用关闭了环境上下文和内置技能，只提供助手获准使用的工具。千潭阁提供的输入项合计上限为 2 MiB，Codex 构造请求时添加的客户端元数据等内容不计入这一上限。
 - Codex 自行组织 HTTP 请求和解析事件流。千潭阁关闭请求重试和流重试，不自动改用其他接口。直连的代理和重定向行为由 Codex 的网络客户端决定。请使用可信的最终 HTTPS 地址，并核实供应商的数据保留政策。

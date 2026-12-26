@@ -180,16 +180,19 @@ fn run(
 pub(super) fn assert_thread(job: &Job<'_>, thread: &Value) {
     use thousandponds_core::CodexMode;
 
-    assert_eq!(thread["thread"]["cliVersion"], "0.178.0");
+    assert_eq!(thread["thread"]["cliVersion"], crate::cli::codex_version());
     let work = PathBuf::from(thread["cwd"].as_str().unwrap());
-    assert!(work.ends_with("work") && work.is_absolute());
-    assert!(work.parent().unwrap().join("config").is_dir());
+    assert!(work.is_absolute());
+    assert_eq!(thread["thread"]["cwd"], json!(work));
+    assert_eq!(thread["thread"]["environments"][0]["cwd"], json!(work));
     let writable = if job.lease.task.project {
         let roots = job.projects.paths(job.store, job.lease).unwrap();
-        assert!(!roots.is_empty() && !roots.contains(&work));
+        assert_eq!(roots[0], work);
         assert_eq!(thread["runtimeWorkspaceRoots"], json!(roots));
-        roots
+        roots[1..].to_vec()
     } else {
+        assert!(work.ends_with("work"));
+        assert!(work.parent().unwrap().join("config").is_dir());
         assert_eq!(thread["runtimeWorkspaceRoots"], json!([work]));
         vec![]
     };

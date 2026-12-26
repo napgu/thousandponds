@@ -208,9 +208,10 @@ fn provider(job: &Job<'_>, target: Destination, requests: mpsc::Receiver<Request
 fn start(binary: &Path, job: &Job<'_>, target: Destination) -> Result<Option<String>> {
     job.check()?;
     let local_error = |_| {
-        TurnError::Failed(
-            "本机 Codex 0.178.0 未安装或校验失败，请检查安装或在全局设置中选择内置版本".into(),
-        )
+        TurnError::Failed(format!(
+            "本机 Codex {} 未安装或校验失败，请检查安装或在全局设置中选择内置版本",
+            cli::codex_version()
+        ))
     };
     let (binary, _pinned) = match job.attempt.source {
         CodexSource::Bundled => (
@@ -229,6 +230,15 @@ fn start(binary: &Path, job: &Job<'_>, target: Destination) -> Result<Option<Str
     job.binary.set(binary.clone()).map_err(|_| invalid())?;
     let profile = interactive::profile().map_err(TurnError::Failed)?;
     let mut cmd = interactive::agent_command(&binary, profile.path()).map_err(TurnError::Failed)?;
+    // Even with analytics and environment instructions disabled, 0.180.0
+    // runs Git to decorate Responses client_metadata with the repository's
+    // absolute path, remotes, HEAD and dirty state. This app-server has no
+    // native shell tools. Keep Git lookup and repository discovery out of
+    // this private child only, including on Windows with system search paths.
+    // The owner's foreground TUI and the separate build sandbox keep PATH.
+    cmd.env("PATH", profile.path().join("work"))
+        .env("GIT_DIR", profile.path().join("no-repository"))
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     native::configure_model(
         &mut cmd,
         profile.path(),
@@ -290,7 +300,7 @@ async fn launch(
     relay: Option<relay::Relay>,
 ) -> Result<Option<String>> {
     let model = &job.bound.service.model;
-    cmd.args(["app-server", "--stdio", "--strict-config"])
+    cmd.args(["--no-daemon", "app-server", "--stdio", "--strict-config"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

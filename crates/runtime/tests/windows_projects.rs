@@ -51,12 +51,14 @@ impl Vault for Offline {
     }
 }
 
-impl Runtime for Offline {
+struct Writer(&'static str);
+
+impl Runtime for Writer {
     fn agent(&self, job: &Job<'_>) -> Result<Option<String>, TurnError> {
         job.project_call(
             "edit",
             "project_write",
-            &json!({"path":"main.js","content":"export default 42;\n"}),
+            &json!({"path":self.0,"content":"export default 42;\n"}),
         )?;
         Ok(Some("done".into()))
     }
@@ -122,17 +124,17 @@ fn windows_picker_authorization() {
         ErrorKind::PermissionDenied
     );
     println!("PASS ancestor allows attributes, denies READ_CONTROL");
-    let launch = || {
+    let launch = |path| {
         Desktop::with_runtime(
             &folder("PONDS_TEST_PROFILE"),
             Offline,
             Arc::new(Offline),
-            Arc::new(Offline),
+            Arc::new(Writer(path)),
             CliGrants::unavailable(),
         )
         .unwrap()
     };
-    let app = launch();
+    let app = launch("main.js");
     let confirm = |pick: &Value| json!({"op":"confirm_project_trust","projectId":pick["id"]});
     let cancel = |pick: &Value| json!({"op":"cancel_project_trust","projectId":pick["id"]});
     for parent in [&projects, &limited] {
@@ -143,6 +145,13 @@ fn windows_picker_authorization() {
         assert!(canonical.to_str().unwrap().starts_with(r"\\?\"));
         let both = app.select_projects(&[canonical, git.clone()]).unwrap();
         assert_eq!(both["pendingTrust"], json!([plain, git]));
+        assert_eq!(
+            both["directoryAccess"],
+            json!([
+                {"path":plain,"enter":true,"list":true,"create":true},
+                {"path":git,"enter":true,"list":true,"create":true}
+            ])
+        );
         send(&app, cancel(&both));
     }
     let shared = projects.join("shared");
@@ -152,7 +161,7 @@ fn windows_picker_authorization() {
     assert!(app.select_project(&worktree.join(".git")).is_err());
     assert!(app.select_project(&shared.join("unavailable")).is_err());
     for dir in [
-        limited,
+        limited.clone(),
         folder("USERPROFILE"),
         projects.ancestors().last().unwrap().to_owned(),
         shared.clone(),
@@ -206,7 +215,7 @@ fn windows_picker_authorization() {
     app.shutdown();
     drop(app);
 
-    let app = launch();
+    let app = launch("main.js");
     let trust = snapshot(&app)["trustedProjects"].take();
     let entries = trust.as_array().unwrap();
     assert_eq!(entries.len(), 2);
@@ -229,6 +238,8 @@ fn windows_picker_authorization() {
     let pick = app.select_project(&alias).unwrap();
     assert_eq!(pick["paths"], json!([sibling]));
     assert_eq!(pick["pendingTrust"], json!([sibling]));
+    assert_eq!(pick["directoryAccess"][0]["path"], json!(sibling));
+    assert_eq!(pick["directoryAccess"][0]["create"], true);
     // Remove just the junction, then put a different directory at its path.
     fs::remove_dir(&alias).unwrap();
     fs::create_dir(&alias).unwrap();
@@ -248,7 +259,7 @@ fn windows_picker_authorization() {
     assert_eq!(app.dispatch(submit(&pending))["ok"], false);
     app.shutdown();
     drop(app);
-    let app = launch();
+    let app = launch("main.js");
     assert_eq!(
         app.select_project(&child).unwrap()["pendingTrust"],
         json!([child])
@@ -265,8 +276,28 @@ fn windows_picker_authorization() {
     );
     let pick = app.select_project(&foreign).unwrap();
     assert_eq!(pick["pendingTrust"], json!([foreign]));
+    assert_eq!(pick["directoryAccess"][0]["list"], true);
+    assert_eq!(pick["directoryAccess"][0]["create"], false);
     send(&app, confirm(&pick));
     edit(&app, submit(&pick), &foreign, "failed");
     println!("PASS foreign read-only directory selectable and trusted, OS write still denied");
+
+    let unicode = shared.join("中文 项目");
+    fs::create_dir(&unicode).unwrap();
+    let picked = app.select_project(&unicode).unwrap();
+    assert_eq!(picked["directoryAccess"][0]["create"], true);
+    send(&app, confirm(&picked));
+    edit(&app, submit(&picked), &unicode, "succeeded");
+    app.shutdown();
+    drop(app);
+
+    // The ACL on limited permits entering but withholds READ_CONTROL.
+    // Its children inherit broad rights. Traverse it from the runner's
+    // disposable fixture root, just like a known path in an owner project.
+    let app = launch("limited/plain/main.js");
+    let picked = app.select_project(limited.parent().unwrap()).unwrap();
+    send(&app, confirm(&picked));
+    edit(&app, submit(&picked), &limited.join("plain"), "succeeded");
+    println!("PASS Unicode path and nested traversal without READ_CONTROL");
     app.shutdown();
 }

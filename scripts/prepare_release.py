@@ -198,6 +198,8 @@ def check_codex(command, *, windows):
     # executable in libexec so verification remains byte-identical.
     binary = prefix + "codex.exe" if windows else "usr/libexec/thousandponds/codex-agent/codex"
     read_member([*command, binary], pin["size"], digest=pin["sha256"])
+    for name, helper in pin.get("helpers", {}).items():
+        read_member([*command, prefix + name], helper["size"], digest=helper["sha256"])
     for notice, digest in pins["notices"].items():
         read_member([*command, prefix + notice], 64 * 1024, digest=digest)
 

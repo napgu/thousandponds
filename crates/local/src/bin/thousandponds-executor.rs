@@ -113,6 +113,13 @@ fn start() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // A PTY child must never reopen the owner's database, start another
+    // executor or parse the vendor's arguments as local service options.
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--native-tui")) {
+        return ExitCode::from(thousandponds_runtime::interactive::terminal_main(
+            env::args_os().skip(2).collect(),
+        ) as u8);
+    }
     match start() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

@@ -6,11 +6,11 @@
 
 | 本机原生程序 | 对接的官方 API | 成功还需检查 |
 | --- | --- | --- |
-| [Codex 0.178.0](Codex接入验证.md) | OpenAI `POST https://api.openai.com/v1/responses` | thread.started、turn.started、单个最终 agent_message、turn.completed 和用量。区分非致命警告和顶层错误。 |
+| [Codex 0.180.0（Linux）](../codex-distribution.md) | OpenAI `POST https://api.openai.com/v1/responses` | thread.started、turn.started、单个最终 agent_message、turn.completed 和用量。区分非致命警告和顶层错误。 |
 | [Claude Code 2.1.351](Claude接入验证.md) | Anthropic `POST https://api.anthropic.com/v1/messages?beta=true` | 同一会话，初始化声明沙箱启用、工具与 MCP 为空、凭证来源正确，唯一成功结果、正常结束且无拒绝。 |
 | [OpenCode 2.6.1](OpenCode接入验证.md) | OpenAI `POST https://api.openai.com/v1/chat/completions` | 同一会话与消息的单次 step_start、text、step_finish，正常 stop。须确认 standalone 私有服务退出。 |
 
-模型 ID 要与实际响应一致。模型别名如果被服务解析成另一个 ID，本次会失败且可能已计费。首版不借用订阅、Responses 服务凭证、OAuth 登录或用户的既有 CLI 配置。只执行精确匹配的原生程序。Rust [程序选择和模板](../../crates/runtime/src/cli/command.rs) 固定了各版本 SHA-256，支持 Linux x86_64 及 macOS 两种架构的特定分发包。搜索常见系统位置、用户安装目录、PATH 和 npm 平台依赖，跳过脚本包装器。Mac 还须通过系统 codesign 严格签名、应用 ID 与团队校验。找不到兼容构建时显示失败，不能切换工具或放开权限。
+模型 ID 要与实际响应一致。模型别名如果被服务解析成另一个 ID，本次会失败且可能已计费。首版不借用订阅、Responses 服务凭证、OAuth 登录或用户的既有 CLI 配置。只执行精确匹配的原生程序。Rust [程序选择和模板](../../crates/runtime/src/cli/command.rs)与[内置清单](../../scripts/codex.json)固定各版本 SHA-256，支持 Linux x86_64 及 macOS 两种架构的特定分发包。搜索常见系统位置、用户安装目录、PATH 和 npm 平台依赖，跳过脚本包装器。Mac 还须通过系统 codesign 严格签名、应用 ID 与团队校验。找不到兼容构建时显示失败，不能切换工具或放开权限。
 
 ## 一次请求的生命周期
 
@@ -33,13 +33,13 @@ cargo test --locked -p thousandponds-runtime --lib cli::tests
 ```sh
 D=$(mktemp -d)
 npm install --prefix "$D" --cache "$D/cache" --ignore-scripts --no-audit --no-fund --save-exact \
-  @openai/codex@0.178.0 @anthropic-ai/claude-code-linux-x64@2.1.351 @opencode/cli-linux-x64@2.6.1
+  @openai/codex@0.180.0 @anthropic-ai/claude-code-linux-x64@2.1.351 @opencode/cli-linux-x64@2.6.1
 export PONDS_TEST_CODEX="$D/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"
 export PONDS_TEST_CLAUDE="$D/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
 export PONDS_TEST_OPENCODE="$D/node_modules/@opencode/cli-linux-x64/bin/opencode"
 cargo test --locked -p thousandponds-runtime --lib cli::tests::installed_clis -- --ignored --nocapture
 ```
 
-在 Debian 13 x86_64 上，[实装测试](../../crates/runtime/src/cli/tests.rs)通过了三款程序各五个场景，共 15 项。每项从 Rust 提交、SQLite 领取、原生进程和中继走到结果或安全失败，验证正常文本、401 反射假密钥、工具请求、上游超时、已发送后用户取消。另检查拒绝再次消费授权、快照无假密钥及临时目录为空。超时用例单独缩短测试 HTTP 时限。同一轮用 strace 跟踪测试进程与子进程的 connect，观察到 68 次 IP 连接，目标均为 127.0.0.1。此数包含本机发现和测试服务通信。
+历史验收使用 Codex 0.178.0。在 Debian 13 x86_64 上，[实装测试](../../crates/runtime/src/cli/tests.rs)通过了三款程序各五个场景，共 15 项。每项从 Rust 提交、SQLite 领取、原生进程和中继走到结果或安全失败，验证正常文本、401 反射假密钥、工具请求、上游超时、已发送后用户取消。另检查拒绝再次消费授权、快照无假密钥及临时目录为空。超时用例单独缩短测试 HTTP 时限。同一轮用 strace 跟踪测试进程与子进程的 connect，观察到 68 次 IP 连接，目标均为 127.0.0.1。此数包含本机发现和测试服务通信。
 
 **仍需验证**　目标 Mac 的平台包仅做了静态摘要和签名信息检查。实际签名校验、沙箱强制效果、脱离进程组的服务回收、受管机器策略、真实官方服务计费、模型可用性和从桌面发出的真实请求均未验收。CLI 的官方沙箱和本机中继约束本次模型调用，不能保证阻断原生程序自身的所有系统行为。未授权真实账号测试，夹具中的模型、用量和文本均为合成数据。

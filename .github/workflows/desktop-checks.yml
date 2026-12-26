@@ -16,9 +16,12 @@ on:
       - scripts/package_local.py
       - scripts/prepare_codex.py
       - scripts/windows_cli_fixture.py
+      - scripts/test_native_pty.py
       - scripts/windows_picker.ps1
       - scripts/windows_projects.ps1
       - scripts/codex.json
+      - research/codex/verify.py
+      - research/codex/agent_probe.py
 
 permissions:
   contents: read
@@ -86,9 +89,22 @@ jobs:
         run: ./scripts/windows_projects.ps1 -ConfirmDisposable
       - name: Build desktop executable
         run: cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Build the local Web and executor binaries
+        run: cargo build --locked -p thousandponds-local
+      - name: Verify bundled CLI with a disposable profile, owner Web session and PTY
+        run: python -IB scripts/test_native_pty.py target/debug --preset full_access
+      - name: Verify manual approval with two roots and the owner-confirmed Windows sandbox
+        if: runner.os == 'Windows'
+        run: python -IB scripts/test_native_pty.py target/debug --preset manual
       - name: Select and append projects through WebView2 and the native Windows folder picker
         if: runner.os == 'Windows'
         run: node desktop/tests/windows-picker.mjs
+      - name: Verify the GUI helper receives a private ConPTY and can be cancelled
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        env:
+          PONDS_GUI_BINARY: ${{ github.workspace }}/target/debug/thousandponds.exe
+        run: cargo test --locked -p thousandponds-runtime --features local-ipc --lib interactive::pty::tests::tauri_gui_conpty_confirmation_and_cancel -- --ignored --exact --nocapture
       - name: Stage the pinned local Codex distribution on disposable Windows
         if: runner.os == 'Windows'
         run: python -IB scripts/windows_cli_fixture.py --codex-only
@@ -111,12 +127,16 @@ jobs:
           PONDS_CODEX_TEST_BINARY: ${{ github.workspace }}/target/debug/codex-agent/codex
           PONDS_TEST_CODEX: ${{ github.workspace }}/desktop/src-tauri/codex-agent/codex
         run: |
+          python3 -IB research/codex/verify.py "$PONDS_TEST_CODEX"
+          python3 -IB research/codex/agent_probe.py "$PONDS_TEST_CODEX"
           # Never relax AppArmor for CI. On hosts that restrict unprivileged
           # user namespaces the test also accepts an explicit sandbox refusal.
           if grep -qx 1 /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
             echo "User namespaces restricted. Verify project edits and sandbox preflight."
           else
             export PONDS_REQUIRE_PROJECT_COMMANDS=1
+            python3 -IB scripts/test_native_pty.py target/debug --preset auto_review
+            python3 -IB scripts/test_native_pty.py target/debug --preset manual
           fi
           cargo test --locked -p thousandponds-runtime --lib agent::tests:: -- --ignored --test-threads=1 --nocapture
           cargo test --locked -p thousandponds-runtime --lib cli::tests::codex_sources_and_one_time_authorization -- --ignored --exact
@@ -154,10 +174,8 @@ jobs:
         run: |
           Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' |
             Select-Object DisplayVersion, CurrentBuild, UBR
-          python -IB scripts/windows_cli_fixture.py --codex-only
+          python -IB scripts/windows_cli_fixture.py --codex-only --bundle
           if ($LASTEXITCODE -ne 0) { throw 'Codex distribution verification failed' }
-          $local = Join-Path $env:APPDATA 'npm/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
-          Copy-Item -LiteralPath $local -Destination $env:PONDS_CODEX_TEST_BINARY
           $pin = (Get-Content -Raw scripts/codex.json | ConvertFrom-Json).platforms.'win32-x64'
           if ((Get-FileHash $env:PONDS_CODEX_TEST_BINARY).Hash -ne $pin.sha256) { throw 'Incorrect Codex digest' }
           $python = Join-Path $env:ProgramFiles 'Python313'

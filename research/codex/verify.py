@@ -14,7 +14,12 @@ from threading import Event, Thread
 import uuid
 
 
-SHA256 = "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4"
+PINS = json.loads((Path(__file__).resolve().parents[2] / "scripts/codex.json").read_bytes())
+SHA256 = PINS["platforms"]["linux-x64"]["sha256"]
+VERSION = PINS["version"]
+# Stable digest of Linux's generated experimental v2 contract. Review changes
+# to the protocol alongside every upgrade, including optional event fields.
+SCHEMA_SHA256 = "76a81ac2946adc6f39acb42473766bb0e76259750551fd9533421df49c7812ba"
 PROMPT = "仅回复本机测试完成。"
 ANSWER = "本机测试完成"
 MARKER = "synthetic_config_marker"
@@ -250,11 +255,13 @@ def run_app(binary, work, env, server):
             raise RuntimeError("missing app-server response")
 
         send("initialize", {"clientInfo": {"name": "thousandponds_fixture", "version": "0.1"}}, 1)
-        receive({1})
+        hello = receive({1})[1]
+        require(hello["userAgent"].startswith(f"thousandponds_fixture/{VERSION} "), "wrong server version")
         send("initialized", {})
         send("thread/start", {"model": "fixture", "modelProvider": "fixture", "cwd": str(work),
                               "sandbox": "read-only", "approvalPolicy": "never", "ephemeral": True}, 2)
         thread = receive({2})[2]
+        require(thread["thread"]["cliVersion"] == VERSION, "wrong thread version")
         require(thread["sandbox"] == {"type": "readOnly", "networkAccess": False}
                 and thread["approvalPolicy"] == "never"
                 and thread["thread"]["ephemeral"], "unexpected effective permissions")
@@ -270,6 +277,22 @@ def run_app(binary, work, env, server):
                 "turn not interrupted")
         proc.stdin.close()
         require(proc.wait(timeout=3) == 0, "app-server exit")
+
+
+def check_protocol(binary):
+    with tempfile.TemporaryDirectory(prefix="ponds-schema-") as name:
+        root = Path(name)
+        (root / "tmp").mkdir()
+        env = {"HOME": name, "CODEX_HOME": name, "TMPDIR": str(root / "tmp"), "PATH": "/usr/bin:/bin"}
+        version = subprocess.check_output([binary, "--version"], cwd=root, env=env,
+                                          stdin=subprocess.DEVNULL, timeout=10)
+        require(version.strip() == f"codex-cli {VERSION}".encode(), "wrong CLI version")
+        subprocess.run([binary, "app-server", "generate-json-schema", "--experimental", "--out", name],
+                       cwd=root, env=env, stdin=subprocess.DEVNULL, check=True, timeout=15)
+        with (root / "codex_app_server_protocol.v2.schemas.json").open("rb") as schema:
+            require(hashlib.file_digest(schema, "sha256").hexdigest() == SCHEMA_SHA256,
+                    "app-server experimental v2 schema changed")
+    print(f"PASS Codex {VERSION} experimental app-server v2 schema")
 
 
 def check(binary, mode):
@@ -310,6 +333,7 @@ if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve(strict=True)
     with binary.open("rb") as source:
         require(hashlib.file_digest(source, "sha256").hexdigest() == SHA256, "unreviewed binary")
+    check_protocol(binary)
     signal.signal(signal.SIGALRM, expired)
     for case in ("ephemeral", "durable", "token", "error", "truncated", "unknown_tool",
                  "cancel", "timeout", "app"):

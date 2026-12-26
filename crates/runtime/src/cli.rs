@@ -15,6 +15,7 @@ use thousandponds_core::{Backend, CodexSource, Lease, Store, Task};
 use zeroize::Zeroizing;
 
 mod command;
+mod pins;
 pub(crate) mod process;
 mod protocol;
 mod relay;
@@ -46,7 +47,7 @@ impl CliError {
     pub fn message(&self) -> &'static str {
         match self {
             Self::Invalid => "请检查工具、模型名称、任务文本和本次专用密钥",
-            Self::Bundled => "内置 Codex 0.178.0 缺失或校验失败，请重新安装千潭阁",
+            Self::Bundled => "内置 Codex 或沙箱组件缺失或校验失败，请重新安装千潭阁",
             Self::Missing => "未找到本机 CLI 原生程序，请检查安装及路径",
             Self::Version => "CLI 版本、签名或平台未通过兼容性校验",
             Self::Sandbox => "工作目录、沙箱依赖或受管策略不满足隔离要求",
@@ -333,8 +334,11 @@ impl CliGrants {
     }
 }
 
-// Windows keeps read-only handles across CreateProcess. The bundle contains
-// only the reviewed main executable, not the local terminal's companion tools.
+pub(crate) fn codex_version() -> &'static str {
+    command::version(Backend::Codex)
+}
+
+// Keep Windows handles open across CreateProcess, including the sandbox helpers.
 pub(crate) fn verify_bundled(path: &Path) -> Result<Vec<fs::File>> {
     if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(CliError::Bundled);
@@ -345,9 +349,7 @@ pub(crate) fn verify_bundled(path: &Path) -> Result<Vec<fs::File>> {
         Ok(vec![])
     }
     #[cfg(windows)]
-    windows::verify_agent(path)
-        .map(|file| vec![file])
-        .map_err(|_| CliError::Bundled)
+    windows::verify_agent(path).map_err(|_| CliError::Bundled)
 }
 
 #[cfg(unix)]

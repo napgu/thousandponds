@@ -23,6 +23,170 @@ fn policy() -> Preapproval {
 }
 
 #[test]
+fn independent_project_drafts_keep_their_own_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path().join("state.db")).unwrap();
+    let projects = Projects::default();
+    let pick = |name| {
+        let path = directory(dir.path(), name);
+        projects.pick(&db, None, &[path]).unwrap()
+    };
+    let first = pick("first 文档");
+    let second = pick("另一个 目录");
+    let first_id = first["id"].as_str().unwrap();
+    let second_id = second["id"].as_str().unwrap();
+    projects.decide_trust(&db, first_id, true).unwrap();
+    projects.decide_trust(&db, second_id, true).unwrap();
+    let append = directory(dir.path(), "append");
+    let (target, identity) = trust::directory(&append).unwrap();
+    let combined = projects
+        .pick(&db, Some(first_id), std::slice::from_ref(&append))
+        .unwrap();
+    let combined_id = combined["id"].as_str().unwrap();
+    assert_eq!(combined["paths"], json!([first["path"], target]));
+    assert_eq!(combined["pendingTrust"], json!([target]));
+    assert!(projects.terminal_roots(&db, combined_id).is_err());
+    let other = projects.pick(&db, Some(second_id), &[append]).unwrap();
+    assert_eq!(other["paths"][0], second["path"]);
+    projects
+        .decide_trust(&db, other["id"].as_str().unwrap(), false)
+        .unwrap();
+    projects.decide_trust(&db, combined_id, true).unwrap();
+    assert!(
+        projects
+            .pick(&db, Some(first_id), &[directory(dir.path(), "unexpected")])
+            .is_err()
+    );
+    assert_eq!(
+        projects.terminal_roots(&db, second_id).unwrap(),
+        vec![trust::directory(Path::new(second["path"].as_str().unwrap())).unwrap()]
+    );
+    let roots = projects.terminal_roots(&db, combined_id).unwrap();
+    assert_eq!(roots.len(), 2);
+    assert_eq!(json!(roots[0].0), first["path"]);
+    assert_eq!(roots[1], (target, identity));
+    assert!(projects.terminal_roots(&db, combined_id).is_err());
+    assert!(projects.terminal_roots(&db, second_id).is_err());
+}
+
+#[test]
+fn consuming_or_revoking_a_draft_invalidates_its_pending_appends() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path().join("state.db")).unwrap();
+    let projects = Projects::default();
+    let first = directory(dir.path(), "first");
+    let other = directory(dir.path(), "other");
+    let old = pick_confirmed(&projects, &db, &first);
+    let pending = projects
+        .pick(&db, Some(&old), std::slice::from_ref(&other))
+        .unwrap();
+    projects.terminal_roots(&db, &old).unwrap();
+    assert!(
+        projects
+            .decide_trust(&db, pending["id"].as_str().unwrap(), true)
+            .is_err()
+    );
+    let selected = pick_confirmed(&projects, &db, &first);
+    let pending = projects.pick(&db, Some(&selected), &[other]).unwrap();
+    let trust = db.trusted_projects().unwrap();
+    projects.revoke_trust(&db, &trust[0].id).unwrap();
+    let fresh = pick_confirmed(&projects, &db, &first);
+    assert!(
+        projects
+            .decide_trust(&db, pending["id"].as_str().unwrap(), true)
+            .is_err()
+    );
+    assert!(projects.terminal_roots(&db, &selected).is_err());
+    projects.terminal_roots(&db, &fresh).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn picker_distinguishes_list_from_enter_and_create() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root's DAC override makes a mode-only denial impossible to simulate.
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(dir.path().join("state.db")).unwrap();
+    let projects = Projects::default();
+    let root = directory(dir.path(), "可列出 无法进入");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o400)).unwrap();
+    let picked = projects
+        .pick(&db, None, std::slice::from_ref(&root))
+        .unwrap();
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    assert_eq!(
+        std::process::Command::new("/bin/pwd")
+            .current_dir(&root)
+            .output()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        picked["directoryAccess"],
+        json!([{
+            "path":root, "enter":false, "list":true, "create":false
+        }])
+    );
+    let id = picked["id"].as_str().unwrap();
+    projects.decide_trust(&db, id, true).unwrap();
+    assert!(
+        projects
+            .terminal_roots(&db, id)
+            .unwrap_err()
+            .contains("操作系统")
+    );
+    // Granting the OS search right makes the same selection launchable,
+    // without granting creation rights or changing the trust decision.
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).unwrap();
+    let roots = projects.terminal_roots(&db, id).unwrap();
+    let output = std::process::Command::new("/bin/pwd")
+        .current_dir(&roots[0].0)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{}\n", root.display())
+    );
+    assert_eq!(
+        fs::File::create_new(root.join("sample.txt"))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let read_only = projects
+        .pick(&db, None, std::slice::from_ref(&root))
+        .unwrap();
+    assert_eq!(
+        read_only["directoryAccess"],
+        json!([{
+            "path":root, "enter":true, "list":true, "create":false
+        }])
+    );
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o300)).unwrap();
+    let writable = projects
+        .pick(&db, None, std::slice::from_ref(&root))
+        .unwrap();
+    assert_eq!(
+        writable["directoryAccess"],
+        json!([{
+            "path":root, "enter":true, "list":false, "create":true
+        }])
+    );
+    assert!(fs::read_dir(&root).is_err());
+    let file = root.join(format!("{}.txt", Uuid::new_v4()));
+    fs::write(&file, "中文 空格").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "中文 空格");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[test]
 fn append_reissues_the_token_and_never_combines_consent() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(dir.path().join("state.db")).unwrap();

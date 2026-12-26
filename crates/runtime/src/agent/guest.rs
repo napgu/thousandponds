@@ -86,6 +86,9 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Option<String>> {
         .verify(job.attempt.source)
         .map_err(TurnError::Failed)?;
     let service = &job.bound.service;
+    if service.model.contains(job.key.expose()) {
+        return Err(invalid());
+    }
     let native_input = service.protocol == Protocol::Openai;
     // This builder supplies only arguments. No host executable is spawned,
     // no profile paths, environment variables or actual key are serialized.

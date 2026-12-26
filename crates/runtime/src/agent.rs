@@ -492,6 +492,11 @@ async fn drive_translated(
     rpc: &mut rpc::Session,
     relay: &relay::Relay,
 ) -> Result<Option<String>> {
+    // The translated provider validates history when it posts. Check the
+    // prompt earlier as the app-server sees it before that first request.
+    if job.lease.task.prompt.contains(job.key.expose()) {
+        return Err(invalid());
+    }
     timeout(
         Duration::from_secs(if job.lease.task.environment_id.is_some() {
             100
@@ -571,6 +576,9 @@ async fn drive_translated(
                     .filter(|v| v["call_id"] == call_id)
                     .ok_or_else(stopped)?;
                 let text = last["output"].as_str().ok_or_else(stopped)?;
+                if text.contains(job.key.expose()) {
+                    return Err(invalid());
+                }
                 rpc.respond(&call_id, text).await?;
                 prior = Some(call_id);
             }

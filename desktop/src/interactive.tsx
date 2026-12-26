@@ -1,3 +1,4 @@
+import { version as codexVersion } from '../../scripts/codex.json'
 import { useState, type FormEvent } from 'react'
 import { FolderOpen, SquareTerminal } from 'lucide-react'
 import { clients, type Cli, type ConnectionMode } from './ipc'
@@ -37,9 +38,8 @@ export function Interactive({ initial }: { initial?: Cli }) {
         <details>
           <summary>终端要求</summary>
           <p>
-            Windows x64 使用系统控制台。支持原版 Codex 0.178.0、Claude Code 2.1.351 和 OpenCode
-            2.6.1 的本机 .exe，不运行 WSL 或脚本。Debian 使用 xterm 398-1，macOS 使用 WezTerm
-            20240203-110809-5046fc22。启动失败时不会切换账号或提交单次文本任务。
+            Windows x64 使用系统控制台。支持原版 Codex {codexVersion}、Claude Code 2.1.351 和 OpenCode
+            2.6.1 的本机 .exe，不运行 WSL 或脚本。Linux 外部终端支持 xterm 或 xfce4-terminal。启动失败时不会切换账号或提交单次文本任务。
           </p>
         </details>
       </header>

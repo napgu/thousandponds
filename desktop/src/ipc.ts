@@ -1,3 +1,4 @@
+import { version as codexVersion } from '../../scripts/codex.json'
 export type ID = string
 export type Cli = 'codex' | 'claude' | 'opencode'
 export type CodexSource = 'bundled' | 'local'
@@ -231,7 +232,7 @@ export type Task = Snapshot['tasks'][number]
 export type Write = Exclude<Command, { op: 'snapshot' | 'fetch_models' | 'pick_project' } | UpdateRequest | CredentialRequest | ConnectRequest>
 
 export const codexNames = { bundled: '内置 Codex', local: '本机 Codex' }
-export const agentEngine = (source: CodexSource) => codexNames[source] + ' 0.178.0'
+export const agentEngine = (source: CodexSource) => codexNames[source] + ' ' + codexVersion
 export const clients = {
   codex: { name: 'Codex', protocol: 'Responses' },
   claude: { name: 'Claude Code', protocol: 'Messages' },

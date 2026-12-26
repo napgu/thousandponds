@@ -103,7 +103,7 @@ test('全局设置跨重启保留，授权默认值只用于新绑定，现有�
   await expect(delegate).toBeChecked()
   await btn(p, '取消').click()
   await btn(p, '全局设置').click()
-  await expect(modal(p)).toContainText('内置 Codex 0.178.0')
+  await expect(modal(p)).toContainText('内置 Codex 0.180.0')
   await choose(combo(modal(p), '发送快捷键'), /^Ctrl \+ Enter 发送/)
   await modal(p).getByLabel('新建助手时默认授权管理下级并分派任务').uncheck()
   await p.reload()
@@ -137,7 +137,7 @@ test('助手默认使用内置 Codex，切到本机后可从进程列表回看�
   await create(p, '进程核对')
   const modes = combo(p, '执行方式')
   const single = ['Claude Code · 单次文本', 'OpenCode · 单次文本']
-  await expectOptions(modes, ['内置 Codex 0.178.0', '内置 Codex · 单次文本', ...single])
+  await expectOptions(modes, ['内置 Codex 0.180.0', '内置 Codex · 单次文本', ...single])
   await send(p, '内置任务文本')
   const source = combo(modal(p), '助手 Codex 来源')
   await btn(p, '全局设置').click()
@@ -149,7 +149,7 @@ test('助手默认使用内置 Codex，切到本机后可从进程列表回看�
   await expect(source).toContainText('本机 Codex')
   await btn(p, '关闭').click()
   await btn(p, '进程核对').click()
-  await expectOptions(modes, ['本机 Codex 0.178.0', '本机 Codex · 单次文本', ...single])
+  await expectOptions(modes, ['本机 Codex 0.180.0', '本机 Codex · 单次文本', ...single])
   await send(p, '等待取消', false)
 
   await p.getByRole('navigation').getByRole('button', { name: /Codex 进程/ }).click()

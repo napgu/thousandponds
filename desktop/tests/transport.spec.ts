@@ -306,7 +306,7 @@ test('递归委派需主动勾选，切换到单次 CLI 清除选择，提交失
   await draft.fill('分别核对目录和正文')
   await choose(backend, '内置 Codex · 单次文本')
   await expect(recursive).toHaveCount(0)
-  await choose(backend, '内置 Codex 0.178.0')
+  await choose(backend, '内置 Codex 0.180.0')
   await expect(recursive).not.toBeChecked()
   await recursive.check()
   await draft.press('Enter')
@@ -536,7 +536,7 @@ test('Windows 不提供单次文本任务，交互式 CLI 由用户从侧栏打�
     return { ok: true, id: null }
   })
   await page.locator('.tree-link').click()
-  await expectOptions(combo(page, '执行方式'), ['内置 Codex 0.178.0'])
+  await expectOptions(combo(page, '执行方式'), ['内置 Codex 0.180.0'])
   await page.getByRole('button', { name: '交互式 CLI' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('终端要求').click()
@@ -1007,7 +1007,7 @@ test('每次项目发送须单独确认，身份变化或回执丢失时不代�
   await expect(confirm).not.toBeChecked()
   await page.keyboard.press('Escape')
   await choose(combo(page, '执行方式'), '内置 Codex · 单次文本')
-  await choose(combo(page, '执行方式'), '内置 Codex 0.178.0')
+  await choose(combo(page, '执行方式'), '内置 Codex 0.180.0')
   await expect(page.locator('.project-path')).toHaveCount(0)
   expect(requests.slice(2)).toEqual([{
     op: 'submit', assistantId: 'assistant', prompt: '改动项目', sessionId: null,

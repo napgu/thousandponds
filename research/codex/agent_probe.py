@@ -79,6 +79,8 @@ def exercise(proc):
             send(id=msg["id"], result={"success": True, "contentItems": [
                 {"type": "inputText", "text": RESULT}]})
         elif not method and msg.get("id") == 1:
+            verify.require(msg["result"]["userAgent"].startswith(f"thousandponds_fixture/{verify.VERSION} "),
+                           "wrong server version")
             send(method="initialized", params={})
             send(id=2, method="thread/start", params={
                 "model": MODEL, "modelProvider": "fixture", "sandbox": "read-only",
@@ -88,6 +90,7 @@ def exercise(proc):
             })
         elif not method and msg.get("id") == 2:
             config = msg["result"]
+            verify.require(config["thread"]["cliVersion"] == verify.VERSION, "wrong thread version")
             verify.require(config["model"] == MODEL and config["thread"]["ephemeral"]
                            and config["approvalPolicy"] == "never"
                            and config["sandbox"] == {"type": "readOnly", "networkAccess": False},
@@ -138,7 +141,7 @@ def main():
             server.shutdown()
             thread.join()
         verify.require(server.count == 2, "expected one tool and one follow-up")
-    print("PASS Codex 0.178.0 custom path, synthetic Bearer key, third-party model ID, dynamic tool, 2 requests")
+    print(f"PASS Codex {verify.VERSION} custom path, synthetic Bearer key, third-party model ID, dynamic tool, 2 requests")
 
 
 if __name__ == "__main__":

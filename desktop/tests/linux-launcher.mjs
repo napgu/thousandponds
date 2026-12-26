@@ -74,3 +74,20 @@ export async function launch(program) {
   }
   return { browser, page, pick, confirm, close }
 }
+
+// AppImage replaces itself through fexecve. Wait for its new launcher rather
+// than starting another copy or reusing the old page's session.
+export async function reopen(page) {
+  const context = page.context()
+  const previous = new Set(context.pages())
+  await focus('千潭阁')
+  await delay(1500)
+  keys('Return')
+  let fresh
+  await expect.poll(() => {
+    fresh = context.pages().find(tab => !previous.has(tab) && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(tab.url()))
+    return Boolean(fresh)
+  }, { message: 'Restarted launcher did not open a fresh browser session', timeout: 30_000 }).toBe(true)
+  await fresh.setViewportSize({ width: 1460, height: 980 })
+  return fresh
+}

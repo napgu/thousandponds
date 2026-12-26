@@ -15,7 +15,7 @@ async function prepareImage(panel) {
   await download.click()
   await expect(status).toContainText(/镜像已就绪|准备失败/, { timeout: 240_000 })
   await expect(region).toContainText('镜像已就绪')
-  console.log('PASS  Installed AppImage prepared its verified guest image with explicit consent')
+  console.log('PASS  Installed launcher prepared its verified guest image with explicit consent')
 }
 
 async function exerciseGuest(page, version, id) {
@@ -43,13 +43,17 @@ async function exerciseGuest(page, version, id) {
   await expect(dialog).toContainText(id)
   await button(dialog, '停止环境').click()
   await expect(dialog.getByRole('region', { name: '环境状态' })).toContainText('已停止', { timeout: 45_000 })
-  console.log('PASS  Installed AppImage booted TCG, wrote in the offline guest, ran pinned Linux Codex and stopped')
+  console.log('PASS  Installed launcher booted TCG, wrote in the offline guest, ran pinned Linux Codex and stopped')
 }
 
 export async function exerciseInstalledEnvironment(page, { prepare = false, version } = {}) {
   const windows = process.platform === 'win32'
-  if (prepare && (windows || process.env.PONDS_LAUNCHER_TEST !== '1' || !version)) {
-    throw Error('Image preparation needs the disposable Linux launcher test')
+  const disposable = windows
+    ? process.argv[2] === '--installed' && process.env.GITHUB_ACTIONS === 'true' &&
+      process.env.RUNNER_ENVIRONMENT === 'github-hosted' && /^PondWeb[0-9a-f]{10}$/.test(process.env.USERNAME)
+    : process.env.PONDS_LAUNCHER_TEST === '1'
+  if (prepare && (!disposable || !version)) {
+    throw Error('Image preparation needs the disposable installed launcher test')
   }
   if (!windows) {
     await button(page, '添加水系').click()
@@ -64,6 +68,8 @@ export async function exerciseInstalledEnvironment(page, { prepare = false, vers
   const summary = prerequisites.locator(':scope > summary')
   await expect(summary).toContainText(windows ? 'Windows' : 'Linux')
   await expect(summary).toContainText(/缺少镜像|尚未准备镜像/)
+  const hasQemu = (await summary.innerText()).includes('已找到 QEMU')
+  if (prepare) expect(hasQemu).toBe(true)
   await summary.click()
   await expect(prerequisites).toContainText(windows ? 'WHPX' : 'KVM')
   if (prepare) await prepareImage(prerequisites)
@@ -90,12 +96,13 @@ export async function exerciseInstalledEnvironment(page, { prepare = false, vers
   expect(id).toMatch(/^[a-f0-9-]{36}$/)
   await button(dialog, '启动环境').click()
   if (prepare) {
-    await expect(state).toContainText(/运行中|启动异常/, { timeout: 220_000 })
-    await expect(dialog).toContainText('QEMU PID')
+    await expect(state).toContainText(/运行中|启动异常/, { timeout: 320_000 })
+    await expect(state).toContainText('运行中')
+    await expect(state).toContainText('QEMU PID')
     await exerciseGuest(page, version, id)
   } else {
     await expect(state).toContainText('启动异常', { timeout: 20_000 })
-    await expect(dialog.getByRole('alert')).toContainText(/QEMU|镜像/)
+    await expect(dialog.getByRole('alert')).toContainText(hasQemu ? '镜像' : 'QEMU')
     await expect(button(dialog, '打开环境终端')).toBeDisabled()
     await expect(state).not.toContainText('QEMU PID')
     console.log('PASS  Missing VM dependency surfaced in the installed UI with the guest terminal disabled')

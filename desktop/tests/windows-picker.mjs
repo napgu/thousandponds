@@ -167,6 +167,10 @@ try {
   if (installed) {
     const { exerciseInstalledEnvironment } = await import('./installed-environment.mjs')
     await exerciseInstalledEnvironment(page)
+    if (fixture.prepareVm) {
+      // Same authenticated launcher, after the failed environment was explicitly removed.
+      await exerciseInstalledEnvironment(page, { prepare: true, version: fixture.version })
+    }
   }
 } finally {
   await stop()

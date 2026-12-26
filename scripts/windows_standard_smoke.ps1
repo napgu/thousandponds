@@ -2,7 +2,7 @@
 # Only run on an empty, disposable, GitHub-hosted Windows runner.
 # Both NSIS and the entire picker flow run as the new user, never as the runner.
 [CmdletBinding()]
-param([string] $Installer, [switch] $ConfirmDisposable, [switch] $Child)
+param([string] $Installer, [switch] $ConfirmDisposable, [switch] $Child, [switch] $PrepareVm)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -12,6 +12,10 @@ if (!$ConfirmDisposable -or !$IsWindows -or ![Environment]::Is64BitProcess -or
 }
 if (Get-Process -Name thousandponds -ErrorAction SilentlyContinue) {
     throw 'Another application instance is running.'
+}
+if ($PrepareVm -and ([Environment]::OSVersion.Version.Build -ne 20348 -or
+    (!$Child -and ($env:GITHUB_REPOSITORY_ID -ne '1500988729' -or $env:GITHUB_EVENT_NAME -ne 'pull_request')))) {
+    throw 'The installed guest test requires the disposable Windows Server 2022 PR job.'
 }
 
 function Invoke-Setup([string]$Program) {
@@ -56,7 +60,9 @@ if ($Child) {
     }
     try {
         Write-Output 'PASS  Standard user installed the NSIS package under LocalAppData'
-        & $env:PONDS_TEST_PYTHON -IBS "$PSScriptRoot\scripts\test_windows_launcher.py"
+        $options = @()
+        if ($PrepareVm) { $options += '--prepare-vm' }
+        & $env:PONDS_TEST_PYTHON -IBS "$PSScriptRoot\scripts\test_windows_launcher.py" @options
         if ($LASTEXITCODE) { throw 'Standard user launcher and browser picker check failed.' }
     } finally {
         Invoke-Setup $uninstall
@@ -111,6 +117,9 @@ try {
         'test_native_pty.py', 'test_windows_launcher.py') {
         Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination "$root\scripts"
     }
+    if ($PrepareVm) {
+        Copy-Item -LiteralPath "$PSScriptRoot\pond_vm\image.json" -Destination "$root\scripts\image.json"
+    }
     foreach ($file in 'windows-browser.mjs', 'windows-picker.mjs', 'native-pty.mjs', 'installed-environment.mjs') {
         Copy-Item -LiteralPath "$desktop\tests\$file" -Destination "$root\desktop\tests"
     }
@@ -143,11 +152,13 @@ try {
     foreach ($arg in '-NoProfile', '-NonInteractive', '-File', "$root\run.ps1", '-ConfirmDisposable', '-Child') {
         $start.ArgumentList.Add($arg)
     }
+    if ($PrepareVm) { $start.ArgumentList.Add('-PrepareVm') }
     $start.RedirectStandardOutput = $start.RedirectStandardError = $true
     $process = [Diagnostics.Process]::Start($start)
     $out = $process.StandardOutput.ReadToEndAsync()
     $err = $process.StandardError.ReadToEndAsync()
-    if (!$process.WaitForExit(300000)) {
+    $timeout = if ($PrepareVm) { 1200000 } else { 300000 }
+    if (!$process.WaitForExit($timeout)) {
         $process.Kill($true)
         throw 'Timed out during standard-user NSIS smoke test.'
     }

@@ -49,6 +49,17 @@ pub trait Runtime: Send + Sync {
     ) -> Result<String, TurnError> {
         self.coordinate(service, key, crate::review::GUIDANCE, input)
     }
+    /// A VM may only POST Responses bodies to its owner's bound model.
+    /// No request URL, headers, or authentication comes from the guest.
+    fn environment_response(
+        &self,
+        service: &Service,
+        key: &ApiKey,
+        body: &Value,
+    ) -> Result<String, TurnError> {
+        crate::responses::environment_response(service, key, body)
+    }
+
     fn agent(&self, job: &Job<'_>) -> Result<Option<String>, TurnError>;
     fn cli(&self, store: &Store, lease: &Lease) -> Result<String, TurnError>;
     fn shutdown(&self) {}
@@ -162,6 +173,10 @@ impl Worker {
             state,
             dispatcher: Mutex::new(Some(dispatcher)),
         })
+    }
+
+    pub(crate) fn runtime(&self) -> Arc<dyn Runtime> {
+        self.state.runtime.clone()
     }
 
     pub(crate) fn projects(&self) -> &Projects {
@@ -380,7 +395,12 @@ impl State {
             server: Default::default(),
             binary: std::sync::OnceLock::new(),
         };
-        let result = self.runtime.agent(&job).and_then(|reply| {
+        let result = if lease.task.environment_id.is_some() {
+            crate::agent::guest::run(&job)
+        } else {
+            self.runtime.agent(&job)
+        }
+        .and_then(|reply| {
             if reply.is_some() && lease.task.project {
                 job.check()?;
             }

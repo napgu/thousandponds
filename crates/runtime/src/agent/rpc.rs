@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use thousandponds_core::CodexMode;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout},
+    process::Child,
 };
 
 pub(super) enum Event {
@@ -155,8 +155,8 @@ impl Requests {
 }
 
 pub(super) struct Session {
-    writer: ChildStdin,
-    reader: BufReader<ChildStdout>,
+    writer: Box<dyn tokio::io::AsyncWrite + Unpin>,
+    reader: BufReader<Box<dyn tokio::io::AsyncRead + Unpin>>,
     thread: String,
     turn: String,
     requests: Requests,
@@ -165,14 +165,25 @@ pub(super) struct Session {
 
 impl Session {
     pub fn attach(child: &mut Child, work: PathBuf) -> Result<Self> {
-        Ok(Self {
-            writer: child.stdin.take().ok_or_else(stopped)?,
-            reader: BufReader::new(child.stdout.take().ok_or_else(stopped)?),
+        Ok(Self::streams(
+            child.stdin.take().ok_or_else(stopped)?,
+            child.stdout.take().ok_or_else(stopped)?,
+            work,
+        ))
+    }
+    pub fn streams(
+        writer: impl tokio::io::AsyncWrite + Unpin + 'static,
+        reader: impl tokio::io::AsyncRead + Unpin + 'static,
+        work: PathBuf,
+    ) -> Self {
+        Self {
+            writer: Box::new(writer),
+            reader: BufReader::new(Box::new(reader)),
             thread: String::new(),
             turn: String::new(),
             requests: Requests::default(),
             work,
-        })
+        }
     }
 
     async fn send(&mut self, msg: Value) -> Result<()> {

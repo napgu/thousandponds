@@ -162,7 +162,7 @@ impl Projects {
         grant.expire_policy();
         let scoped = grant.policy.as_ref().map(|p| &p.consent);
         Ok(json!({
-            "rootCount":grant.roots.0.len(),
+            "rootCount":grant.roots.0.len()+usize::from(grant.environment.is_some()),
             "directWrites":grant.direct_writes,
             "scopedWriteReview":scoped.is_some_and(|p| !p.write_paths.is_empty()),
             "scopedCommandReview":scoped.is_some_and(|p| !p.commands.is_empty()),

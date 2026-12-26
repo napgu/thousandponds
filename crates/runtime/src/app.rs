@@ -127,6 +127,8 @@ enum Request {
         authorized: bool,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         session_id: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        environment_id: Option<String>,
         recursive: Option<bool>,
         #[serde(default, deserialize_with = "present")]
         codex_mode: Option<CodexMode>,
@@ -206,6 +208,9 @@ pub fn browser_command_allowed(value: &Value) -> bool {
     use Request::*;
     if !value.is_object() {
         return false;
+    }
+    if crate::environment::Request::deserialize(value).is_ok() {
+        return true;
     }
     if value["op"]
         .as_str()
@@ -445,6 +450,7 @@ impl Desktop {
         let store = Store::open(dir.join("thousandponds.sqlite3")).map_err(|e| e.to_string())?;
         cleanup_credentials(&store, vault.as_ref());
         let (worker, cli) = spawn(store.clone(), vault.clone())?;
+        worker.projects().environments.init(dir)?;
         Ok(Self {
             terminals: crate::interactive::Terminals::default(),
             bundled_codex: None,
@@ -516,6 +522,7 @@ impl Desktop {
         self.terminals.shutdown();
         self.cancel_connect();
         self.worker.stop();
+        self.worker.projects().environments.shutdown();
     }
 
     pub fn update_channel(&self) -> Result<String, String> {
@@ -535,6 +542,9 @@ impl Desktop {
         install: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         self.worker.install_if_idle(|| {
+            if self.worker.projects().environments.active() {
+                return Err("请先停止专属环境再安装更新。".into());
+            }
             if self.terminals.active() {
                 return Err("请先关闭交互终端，再安装更新。".into());
             }
@@ -548,6 +558,15 @@ impl Desktop {
         }
         let _active = self.worker.begin_mutation()?;
         let opening = request["op"] == "terminal_open";
+        if opening && request.get("environmentId").is_some() {
+            return self.terminals.open_environment(
+                &request,
+                &self.worker.projects().environments,
+                &self.store,
+                self.vault.clone(),
+                self.worker.runtime(),
+            );
+        }
         let roots = if opening {
             let id = request["projectId"].as_str().ok_or(INVALID)?;
             self.worker.projects().terminal_roots(&self.store, id)?
@@ -572,6 +591,14 @@ impl Desktop {
             .is_some_and(|op| op.starts_with("terminal_"))
         {
             self.terminal(request)
+        } else if let Ok(op) = crate::environment::Request::deserialize(&request) {
+            self.worker.begin_mutation().and_then(|_guard| {
+                self.worker.projects().environments.handle(
+                    op,
+                    &self.store,
+                    self.bundled_codex.as_deref(),
+                )
+            })
         } else {
             serde_json::from_value(request)
                 .map_err(|_| INVALID.to_owned())
@@ -622,12 +649,29 @@ impl Desktop {
                 let projects = self.worker.projects();
                 let (ctrl, delegate) = db.web_preferences().map_err(|e| e.to_string())?;
                 view["webPreferences"] = json!({"ctrlToSend": ctrl, "defaultDelegation": delegate});
+                projects.environments.snapshot(db, &mut view)?;
                 view["trustedProjects"] = json!(db.trusted_projects().map_err(|e| e.to_string())?);
                 view["projectApprovals"] = projects.inbox.pending(db);
                 view["reviewHistory"] = projects.inbox.history();
                 view["preapprovals"] = projects.preapprovals();
                 view["live"] = self.worker.live();
                 view["codexProcesses"] = self.worker.codex_processes();
+                let scopes: std::collections::HashMap<_, _> = view["tasks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| {
+                        Some((
+                            t["id"].as_str()?.to_owned(),
+                            t["environmentId"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect();
+                for record in view["codexProcesses"].as_array_mut().into_iter().flatten() {
+                    if let Some(id) = record["taskId"].as_str().and_then(|task| scopes.get(task)) {
+                        record["environmentId"] = json!(id)
+                    }
+                }
                 view["codexVersion"] = json!(cli::codex_version());
                 view["codexSource"] = json!(db.codex_source().map_err(|e| e.to_string())?);
                 view["workerRunning"] = json!(self.worker.running());
@@ -730,6 +774,7 @@ impl Desktop {
                 service_id,
                 authorized,
                 session_id,
+                environment_id,
                 recursive,
                 codex_mode,
                 assistant_interaction,
@@ -758,9 +803,23 @@ impl Desktop {
                         "Full Access 会取消 Codex 文件和网络沙箱，请重新选择项目并明确确认本次使用。".into()),
                     _ => return Err("请核对本次的 Codex 审批模式、交互开关和授权范围。".into()),
                 };
+                let projects = self.worker.projects();
+                let guest = if let Some(env) = &environment_id {
+                    if settings.is_none()
+                        || preapproval.is_some()
+                        || project_id.as_ref().is_some_and(|pid| pid != env)
+                    {
+                        return Err("请核对专属环境和工作区授权，不可带入宿主项目或预授权。".into());
+                    }
+                    let guest = projects.environments.guest(env)?;
+                    guest.verify(db.codex_source().map_err(|e| e.to_string())?)?;
+                    Some(guest)
+                } else {
+                    None
+                };
                 let submit = |grant: Option<&str>| {
                     if let Some((mode, enabled)) = settings {
-                        return db.submit_codex(
+                        return db.submit_in_environment(
                             &assistant_id,
                             session_id.as_deref(),
                             &prompt,
@@ -769,6 +828,7 @@ impl Desktop {
                             ReviewOptions { autonomous, grant },
                             mode,
                             enabled,
+                            environment_id.as_deref(),
                         );
                     }
                     db.submit_reviewed(
@@ -783,6 +843,9 @@ impl Desktop {
                 Some(match (project_id, project_authorized) {
                     (None, None) if preapproval.is_none() => {
                         submit(None).map_err(|e| e.to_string())?.id
+                    }
+                    (Some(id), Some(true)) if guest.is_some() => {
+                        projects.submit_guest(id, |nonce| submit(Some(nonce)))?
                     }
                     (Some(id), Some(true)) => self.worker.projects().submit(
                         id,

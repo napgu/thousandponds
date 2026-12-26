@@ -180,6 +180,7 @@ const TOOLS: &[Tool] = &[
 ];
 
 const COMMANDS: &[&str] = &[
+    "pwd",
     "node_build",
     "node_test",
     "npm_build",
@@ -856,3 +857,33 @@ fn read_json(response: Response) -> Result<Zeroizing<Vec<u8>>, TurnError> {
 
 #[cfg(test)]
 mod tests;
+
+/// The guest has no network interface. Only relay to the selected Responses
+/// service and only return a bounded event stream. Never forward credentials,
+/// response headers, client-provided URLs, or arbitrary requests.
+pub(crate) fn environment_response(
+    service: &Service,
+    key: &ApiKey,
+    body: &Value,
+) -> Result<String, TurnError> {
+    if service.protocol != Protocol::Openai
+        || !service.configured
+        || body["model"] != service.model
+        || body["stream"] != true
+        || !body["input"].is_array()
+        || contains_key(body, key.expose())
+    {
+        return Err(protocol());
+    }
+    let endpoint = Url::parse(&service.url).map_err(|_| protocol())?;
+    let response = post(service, key, endpoint, DEADLINE, body, None)?;
+    if !is_stream(&response) {
+        return Err(protocol());
+    }
+    let bytes = read_json(response)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| protocol())?;
+    if text.contains(key.expose()) || text.contains('\0') {
+        return Err(protocol());
+    }
+    Ok(text.to_owned())
+}

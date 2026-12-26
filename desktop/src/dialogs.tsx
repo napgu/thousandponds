@@ -257,14 +257,18 @@ function ServiceForm({ a }: { a: Assistant }) {
 }
 
 function RecordMemory({ owner }: { owner?: string }) {
-  const { active, write, go } = useApp()
-  const [id, setId] = useState(owner ?? active[0]?.id ?? '')
+  const { active, snapshot, write, go } = useApp()
+  const recipient = (id: string) => ({ id, environmentId: environmentOf(snapshot, id)?.id })
+  const [{ id, environmentId }, choose] = useState(() => recipient(owner ?? active[0]?.id ?? ''))
   const [body, setBody] = useState('')
+  const stale = environmentId !== environmentOf(snapshot, id)?.id || !active.some(a => a.id === id)
+  const valid = !!body.trim() && !stale
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        void write({ op: 'add_memory', assistantId: id, body: body.trim() }, '已保留记忆', () =>
+        if (!valid) return
+        void write({ op: 'add_memory', assistantId: id, body: body.trim(), ...(environmentId && { environmentId }) }, '已保留记忆', () =>
           go({ name: 'memories', owner: id }),
         )
       }}
@@ -273,10 +277,16 @@ function RecordMemory({ owner }: { owner?: string }) {
       <label>
         所属助手
         <Select
-          label="所属助手" value={id} onChange={setId}
+          label="所属助手" value={id} onChange={next => {
+            const target = recipient(next)
+            if (environmentId !== target.environmentId || stale) setBody('')
+            choose(target)
+          }}
           options={active.map((a) => ({ value: a.id, label: describe(a) }))}
         />
       </label>
+      {stale ? <p role="alert" className="warning">助手或执行环境已变更。请关闭窗口后重新核对。</p>
+        : <p>记忆仅用于该助手的{environmentId ? <>专属环境 <bdi>{environmentId}</bdi></> : '本机任务'}。</p>}
       <label>
         记忆内容
         <textarea
@@ -288,7 +298,7 @@ function RecordMemory({ owner }: { owner?: string }) {
         />
       </label>
       <small>确认后，该助手可在后续模型请求中使用这条记忆。请勿填写密钥等敏感信息。</small>
-      <Submit label="确认保留" disabled={!body.trim() || !active.some((a) => a.id === id)} />
+      <Submit label="确认保留" disabled={!valid} />
     </form>
   )
 }

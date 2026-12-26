@@ -242,6 +242,8 @@ function Manage({ env, assistant, host }: Context & { env: Environment }) {
   const [pending, setPending] = useState(false)
   const running = env.state === 'running'
   const starting = env.state === 'starting'
+  const stopping = env.state === 'stopping'
+  const idle = env.state === 'stopped' || env.state === 'error'
   const matches = confirmId === env.id && local
   if (editing) return <Settings env={env} host={host} assistant={assistant} finish={() => edit(false)} />
   async function toggle() {
@@ -281,14 +283,14 @@ function Manage({ env, assistant, host }: Context & { env: Environment }) {
       {running && env.codexSource && snapshot.codexSource !== env.codexSource &&
         <p className="warning">已切换 Codex 来源。请停止并重新启动环境。</p>}
       <div className="row actions">
-        <button className={running ? 'outline' : 'primary'} disabled={busy || starting} onClick={() => void toggle()}>
-          {running ? <><Square size={15} />停止环境</> : <><Play size={15} />启动环境</>}
+        <button className={running || stopping ? 'outline' : 'primary'} disabled={busy || starting || stopping} onClick={() => void toggle()}>
+          {running || stopping ? <><Square size={15} />停止环境</> : <><Play size={15} />启动环境</>}
         </button>
         <button className="outline" disabled={busy || !running}
           onClick={() => show({ name: 'interactive', environmentId: env.id })}>
           <SquareTerminal size={16} />打开环境终端
         </button>
-        {!running && !starting && host.platform !== 'unsupported' && (
+        {idle && host.platform !== 'unsupported' && (
           <button className="outline" disabled={busy} onClick={() => {
             setId('')
             accept(false)
@@ -297,7 +299,7 @@ function Manage({ env, assistant, host }: Context & { env: Environment }) {
         )}
       </div>
       <small>停止后保留工作区，关闭网页不会停机。请先结束环境终端和活动任务，再停止环境。</small>
-      {running ? <Transfer env={env} /> : !starting && (
+      {running ? <Transfer env={env} /> : idle && (
         <details className="vm-delete" onToggle={e => {
           if (!e.currentTarget.open) { setId(''); accept(false) }
         }}>

@@ -1490,5 +1490,29 @@ test('环境绑定变更撤销本机草稿与目录，不沿用旧会话、宿�
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(dialog).toContainText('专属环境已停止或不可用')
   await expect(dialog.getByRole('radio')).toHaveCount(0)
+  await button('关闭').click()
+  await button('新增记忆').click()
+  await expect(dialog).toContainText('本机任务')
+  await dialog.getByLabel('记忆内容').fill('仅供本机使用')
+  state.environments = [{
+    id, assistantId: 'assistant', template: 'debian13', state: 'stopped', accelerator: 'tcg',
+    memoryMib: 1536, diskGib: 4, cpus: 1,
+  }]
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(dialog.getByRole('alert')).toContainText('助手或执行环境已变更')
+  await expect(button('确认保留')).toBeDisabled()
+  expect(calls.some(req => req.op === 'add_memory')).toBe(false)
+  await button('取消').click()
+  await button('管理专属环境').click()
+  await button('编辑环境配置').click()
+  state.environments[0].state = 'stopping'
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(dialog.getByRole('status')).toHaveText('停止中')
+  await expect(button('停止环境')).toBeDisabled()
+  await expect(button('打开环境终端')).toBeDisabled()
+  await expect(button('启动环境')).toHaveCount(0)
+  await expect(button('编辑环境配置')).toHaveCount(0)
+  await expect(button('保存环境配置')).toHaveCount(0)
+  await expect(dialog.getByText('删除专属环境')).toHaveCount(0)
   await expectOnlySession(page)
 })

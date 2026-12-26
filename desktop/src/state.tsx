@@ -102,7 +102,7 @@ export function usePonds() {
   const preferences = savingPreferences ?? snapshot?.webPreferences ?? localPreferences
   const pollingMs = snapshot?.codexProcesses.some((p) => p.endedAt === null) || snapshot?.tasks.some((task) =>
     task.status === 'queued' || task.status === 'running' || task.status === 'waiting',
-  ) ? 300 : snapshot?.environments?.some(env => env.state === 'starting') ? 1000 : 2500
+  ) ? 300 : snapshot?.environments?.some(env => env.state === 'starting' || env.state === 'stopping') ? 1000 : 2500
   const lock = useRef(false)
   const terminalClose = useRef<(() => boolean) | null>(null)
   const polling = useRef<Promise<void> | null>(null)

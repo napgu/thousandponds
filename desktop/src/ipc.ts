@@ -12,7 +12,7 @@ export type EnvironmentSpec = {
 export type Environment = EnvironmentSpec & {
   id: ID
   assistantId: ID
-  state: 'starting' | 'running' | 'stopped' | 'error'
+  state: 'starting' | 'running' | 'stopping' | 'stopped' | 'error'
   error?: string | null
   pid?: number | null
   cpuMs?: number | null
@@ -189,7 +189,7 @@ export type Command =
     }
   | { op: 'cancel'; taskId: ID }
   | { op: 'retry'; taskId: ID }
-  | { op: 'add_memory'; assistantId: ID; body: string }
+  | { op: 'add_memory'; assistantId: ID; body: string; environmentId?: ID }
   | { op: 'review_memory'; id: ID; state: 'retained' | 'retired' }
   | { op: 'delete_memory'; id: ID }
   | { op: 'set_codex_source'; source: CodexSource }
@@ -275,6 +275,7 @@ export type Snapshot = {
   memories: {
     id: ID
     assistantId: ID
+    environmentId?: ID | null
     taskId: ID | null
     body: string
     state: 'pending' | 'retained' | 'retired'
@@ -338,6 +339,6 @@ export const shortId = (id: ID) => id.slice(-8)
 export const executionPlace = (id?: ID | null) => id ? '专属环境 · ' + shortId(id) : '本机'
 export const environmentOf = (snapshot: Snapshot, assistantId: ID) =>
   snapshot.environments?.find((env) => env.assistantId === assistantId)
-export const vmStates = { starting: '启动中', running: '运行中', stopped: '已停止', error: '启动异常' }
+export const vmStates = { starting: '启动中', running: '运行中', stopping: '停止中', stopped: '已停止', error: '启动异常' }
 export const describe = (a: Assistant) =>
   `${a.name}${a.deletedAt !== null ? '（已删除）' : ''} · ${shortId(a.id)}`

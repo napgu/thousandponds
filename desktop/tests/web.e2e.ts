@@ -595,6 +595,8 @@ if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
       { op: 'import_environment', ...env, authorized: true, path: 'file.txt', content: 'never' },
       { op: 'start_environment', ...env, executable: 'untrusted' },
       config, { ...config, trustedTest: true, confirmed: false }, { ...config, trustedTest: true, diskGib: 4 },
+      { op: 'add_memory', assistantId, body: '过期的本机请求' },
+      { op: 'add_memory', assistantId, environmentId: assistantId, body: '不匹配的环境请求' },
       { op: 'terminal_open', ...env, backend: 'shell', mode: 'login', source: 'local', authorized: true, projectId: id,
         assistantId, cols: 80, rows: 24 },
       { op: 'delete_environment', ...env, confirmId: id.slice(1) },
@@ -633,6 +635,14 @@ if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
     await button(page, '交互式 CLI · 专属环境').click()
     await expect(page.getByRole('dialog')).toContainText('专属环境已停止')
     await button(page, '关闭').click()
+    await button(page, '新增记忆').click()
+    await expect(dialog).toContainText(id)
+    await dialog.getByLabel('记忆内容').fill('仅在此环境保留')
+    await clickCommand(button(page, '确认保留'), 'add_memory')
+    const memory = page.locator('.memory-list article').filter({ hasText: '仅在此环境保留' })
+    await expect(memory).toContainText('专属环境 · ' + id.slice(-8))
+    await button(page, '独立潭').click()
+    await expect(page.locator('#assistant-details')).toContainText('1 条保留')
     await offline.stop()
     const worker = run(executor, '--data-dir', data)
     await expect.poll(async () => (await command(snapshot)).status()).toBe(200)
@@ -645,11 +655,16 @@ if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
     await expect(page.getByRole('dialog')).toBeVisible()
     expect(await page.getByRole('dialog').evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)
     await deleteGuest(page, id, clickCommand)
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await expect(page.locator('#assistant-details')).toContainText('0 条保留')
+    await button(page, '管理记忆').click()
+    await expect(memory).toContainText('当前环境不使用')
     const after = (await (await command(snapshot)).json()).snapshot
     expect(after.environments).toEqual([])
     expect(after.tasks).toEqual([])
     expect(after.trustedProjects).toEqual([])
     expect(after.assistants).toEqual(first.assistants)
+    expect(after.memories).toMatchObject([{ assistantId, environmentId: id, body: '仅在此环境保留' }])
     await worker.stop()
     await server.stop()
   })

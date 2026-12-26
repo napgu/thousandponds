@@ -32,6 +32,8 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
   const service = serviceOf(a)
   const env = environmentOf(snapshot, a.id)
   const blocked = !env ? '' : env.template === 'debian13-shell' ? '此环境仅支持 Shell，不能运行助手任务。'
+    : env.state === 'stopping' ? '正在停止专属环境，请等待关机完成。'
+    : env.state === 'starting' ? '正在启动专属环境，请稍候。'
     : env.state !== 'running' ? '专属环境未运行，请先启动环境。'
     : env.codexSource && env.codexSource !== snapshot.codexSource ? 'Codex 来源已变更，请重启专属环境。' : ''
   const sessions = snapshot.sessions.filter((s) => s.assistantId === a.id).reverse()
@@ -90,7 +92,8 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
     (cli ? cliText && hasKey && !!model.trim() : !old && !stale && service?.configured &&
       (codexMode !== 'full_access' || (fullAccess && !!project)))
   const children = active.filter((c) => c.parentId === a.id)
-  const memories = snapshot.memories.filter((m) => m.assistantId === a.id)
+  const memories = snapshot.memories.filter((m) =>
+    m.assistantId === a.id && (m.environmentId ?? null) === (env?.id ?? null))
   const openService = () => show({ name: 'service', id: a.id })
   const manage = () => show({ name: 'environment', id: a.id })
 
@@ -498,6 +501,7 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
               : <>
                 {service?.configured && (
                   <span>{project ? '仅新任务使用此项目，发送前需授权'
+                    : env ? '未选择项目时仅聊天，不授权使用 /workspace。'
                     : '未授权项目。请选择项目并授权新任务。'}</span>
                 )}
                 {service && <span>{recursive

@@ -2,6 +2,8 @@
 //! command, socket, image, download URL or mount. A running VM is leased via
 //! Arc, so a terminal, transfer or executing job also pins its generation.
 mod machine;
+#[cfg(all(test, target_arch = "x86_64", any(target_os = "linux", windows)))]
+mod tests;
 
 use machine::Machine;
 use serde::Deserialize;
@@ -37,6 +39,16 @@ pub(crate) enum Request {
         memory_mib: u32,
         disk_gib: u32,
         template: String,
+        confirmed: bool,
+        #[serde(default)]
+        trusted_test: bool,
+    },
+    #[serde(rename = "configure_environment")]
+    Configure {
+        environment_id: String,
+        accelerator: String,
+        cpus: u32,
+        memory_mib: u32,
         confirmed: bool,
         #[serde(default)]
         trusted_test: bool,
@@ -243,7 +255,8 @@ impl Manager {
         let _guard = self.changes.lock().map_err(|_| BUSY)?;
         let id = match &req {
             Create { .. } => None,
-            Start { environment_id }
+            Configure { environment_id, .. }
+            | Start { environment_id }
             | Stop { environment_id }
             | Delete { environment_id, .. }
             | Import { environment_id, .. }
@@ -294,6 +307,29 @@ impl Manager {
         let id = id.clone();
         let config = configs.into_iter().find(|c| c.id == id).ok_or(INVALID)?;
         match req {
+            Configure {
+                accelerator,
+                cpus,
+                memory_mib,
+                confirmed: true,
+                trusted_test,
+                ..
+            } if platform_ok(&accelerator)
+                && (accelerator == "tcg") == trusted_test
+                && (1..=4).contains(&cpus)
+                && (1024..=4096).contains(&memory_mib) =>
+            {
+                let mut states = self.states()?;
+                if matches!(
+                    states.get(&id),
+                    Some(State::Running(..) | State::Starting(_))
+                ) {
+                    return Err(BUSY.into());
+                }
+                db.configure_environment(&id, &accelerator, cpus, memory_mib)
+                    .map_err(|e| e.to_string())?;
+                states.remove(&id);
+            }
             Start { .. } => self.start(config, db, bundle)?,
             Stop { .. } => {
                 let mut states = self.states()?;

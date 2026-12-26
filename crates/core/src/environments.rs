@@ -63,6 +63,25 @@ impl Store {
         })
     }
 
+    pub fn configure_environment(
+        &self,
+        id: &str,
+        accelerator: &str,
+        cpus: u32,
+        memory_mib: u32,
+    ) -> Result<()> {
+        self.write(|db| {
+            require(
+                db.execute(
+                    "UPDATE pond_environments SET accelerator=?2,cpus=?3,memory_mib=?4
+                     WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM unfinished WHERE environment_id=?1)",
+                    (id, accelerator, cpus, memory_mib),
+                )? == 1,
+                "请先确认环境存在并结束所有环境任务。",
+            )
+        })
+    }
+
     pub fn unbind_environment(&self, environment: &str, owner: &str) -> Result<()> {
         self.write(|db| {
             assistants::idle(db, owner)?;

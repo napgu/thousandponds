@@ -133,6 +133,8 @@ test('网页终端核对目录，呈现审批样例，支持中文按键、调�
   await page.setViewportSize({ width: 375, height: 667 })
   await expect.poll(() => calls.filter(c => c.op === 'terminal_resize').length).toBeGreaterThan(1)
   expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+  await page.setViewportSize({ width: 640, height: 360 })
+  await expect(dialog.getByRole('button', { name: '结束终端' })).toBeInViewport({ ratio: 1 })
   expect(calls.filter(c => c.op === 'terminal_open')).toHaveLength(1)
   expect(calls.filter(c => c.op === 'terminal_close')).toHaveLength(0)
   control.ended = true
@@ -244,6 +246,8 @@ test('无头 Full Access 只用于本机单独授权的内置 Codex 终端', asy
   await dialog.getByRole('combobox', { name: '终端 Codex 来源' }).click()
   await page.getByRole('option', { name: '本机 Codex' }).click()
   await expect(options).toHaveText('请重选审批模式')
+  await page.setViewportSize({ width: 320, height: 568 })
+  expect(await options.locator('.cut').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
   await expect(dialog.getByRole('checkbox', { name: /我确认使用 Full Access/ })).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: '打开网页终端' })).toBeDisabled()
   await options.click()

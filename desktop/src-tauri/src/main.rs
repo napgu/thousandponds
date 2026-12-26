@@ -1,4 +1,6 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
+// The runtime re-enters this same binary as a ConPTY client. The GUI
+// subsystem never attaches to its private console on Windows Server 2022.
+#![cfg_attr(windows, windows_subsystem = "console")]
 
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -279,6 +281,15 @@ fn main() {
     // Child terminals never initialize the GUI, single-instance plugin, database or worker.
     if let Some(status) = terminal::run_helper(std::env::args_os().skip(1).collect()) {
         std::process::exit(status);
+    }
+    // The launcher needs no console. Detach only this process, never hide a
+    // shell window belonging to the caller. The web child keeps its pipes and
+    // the terminal helper retains the console supplied by the runtime.
+    #[cfg(windows)]
+    {
+        // SAFETY: FreeConsole takes no arguments and detaches only this process.
+        // No console is expected when the detached allocation policy applies.
+        unsafe { windows_sys::Win32::System::Console::FreeConsole() };
     }
     let builder = tauri::Builder::default();
     #[cfg(windows)]

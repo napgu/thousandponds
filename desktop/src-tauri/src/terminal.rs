@@ -185,7 +185,11 @@ fn windows_helper(exe: &Path, backend: &str, mode: &str, dir: &Path) -> Result<C
     {
         return Err(FAILED.into());
     }
+    // The independent helper creates its own foreground console after
+    // validation. Avoid creating another window during process startup.
+    use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(exe);
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     cmd.env_clear()
         .current_dir(exe.parent().ok_or(FAILED)?)
         .stdin(Stdio::null())

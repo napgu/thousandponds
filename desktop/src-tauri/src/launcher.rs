@@ -51,7 +51,13 @@ struct Service {
 
 impl Service {
     fn spawn() -> Result<Self, &'static str> {
-        let mut child = Command::new(env::current_exe().map_err(|_| FAILED)?)
+        let mut command = Command::new(env::current_exe().map_err(|_| FAILED)?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let mut child = command
             .arg(CHILD)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

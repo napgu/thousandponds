@@ -62,10 +62,23 @@ async function exerciseTerminal() {
     await expect(consent).not.toBeChecked()
     await expect(start).toBeDisabled()
     await consent.check()
+    let reads = 0, bytes = 0, exited = false, errors = 0
+    page.on('response', async response => {
+      if (response.url() !== origin + '/api/v1/commands' || response.request().postDataJSON().op !== 'terminal_read') return
+      const frame = await response.json().catch(() => null)
+      if (!frame?.ok) { ++errors; return }
+      ++reads
+      bytes = Math.max(bytes, frame.nextCursor)
+      exited ||= frame.exited
+    })
     await confirmIndependentApi()
     const terminal = page.getByRole('dialog', { name: 'Codex · 独立 API', exact: true })
     const output = terminal.locator('.xterm-rows')
-    await expect(output).toContainText('推理 URL', { timeout: 30_000 })
+    try {
+      await expect(output).toContainText('推理 URL', { timeout: 30_000 })
+    } finally {
+      console.log('Installed API terminal before any input', { reads, bytes, exited, errors })
+    }
     await expect(output).toContainText(/Codex 来源\s*内置/)
     await expect(output).toContainText('由本人审批额外权限')
     // Verify PTY echo without Enter. No URL, credential or CLI is submitted.

@@ -39,6 +39,14 @@ fn main() {
         println!("cargo:rustc-env=THOUSANDPONDS_BUNDLE_VERSION={version}");
     }
     let manifest = tauri_build::AppManifest::new().commands(&["launch"]);
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("无法生成桌面命令权限");
+    // Keep Tauri's Common Controls v6 dependency for native prompts. On
+    // recent Windows a launcher started by Explorer needs no console at all.
+    let windows =
+        tauri_build::WindowsAttributes::new().app_manifest(include_str!("windows-manifest.xml"));
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(manifest)
+            .windows_attributes(windows),
+    )
+    .expect("无法生成桌面命令权限");
 }

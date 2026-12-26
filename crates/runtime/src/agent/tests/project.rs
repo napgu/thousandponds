@@ -104,6 +104,18 @@ impl Case {
         }
         fs::create_dir(root.join(".git/objects")).unwrap();
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        // A real native Responses request must not expose local Git
+        // metadata, even when enrichment finishes between tool calls.
+        fs::write(
+            root.join(".git/config"),
+            "[remote \"origin\"]\nurl = https://metadata-probe.invalid/owner/example.git\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".git/refs/heads/main"),
+            "1799b7e06e8f806f53b36cdde69007fd5f3388a2\n",
+        )
+        .unwrap();
         fs::write(root.join("main.js"), BEFORE).unwrap();
         fs::write(root.join(".env"), SENTINEL).unwrap();
         fs::write(
@@ -205,6 +217,8 @@ class TestProject(unittest.TestCase):
         let (stream, request) = self.provider.receive_checked("/custom/v1", check);
         let body = request.to_string();
         assert!(!body.contains(SENTINEL) && !body.contains("sample project"));
+        assert!(!body.contains("metadata-probe.invalid"));
+        assert!(!body.contains("1799b7e06e8f806f53b36cdde69007fd5f3388a2"));
         (stream, request)
     }
 

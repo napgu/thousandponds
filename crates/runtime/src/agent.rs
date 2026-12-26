@@ -230,6 +230,15 @@ fn start(binary: &Path, job: &Job<'_>, target: Destination) -> Result<Option<Str
     job.binary.set(binary.clone()).map_err(|_| invalid())?;
     let profile = interactive::profile().map_err(TurnError::Failed)?;
     let mut cmd = interactive::agent_command(&binary, profile.path()).map_err(TurnError::Failed)?;
+    // Even with analytics and environment instructions disabled, 0.180.0
+    // runs Git to decorate Responses client_metadata with the repository's
+    // absolute path, remotes, HEAD and dirty state. This app-server has no
+    // native shell tools. Keep Git lookup and repository discovery out of
+    // this private child only, including on Windows with system search paths.
+    // The owner's foreground TUI and the separate build sandbox keep PATH.
+    cmd.env("PATH", profile.path().join("work"))
+        .env("GIT_DIR", profile.path().join("no-repository"))
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     native::configure_model(
         &mut cmd,
         profile.path(),

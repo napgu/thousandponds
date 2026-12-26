@@ -64,10 +64,24 @@ if ($Child) {
             throw 'Current-user uninstall did not remove the registration and binaries.'
         }
     }
-    if (!(Test-Path -LiteralPath "$state\local-v1\thousandponds.sqlite3" -PathType Leaf)) {
+    $db = Join-Path $state 'local-v1\thousandponds.sqlite3'
+    if (!(Test-Path -LiteralPath $db -PathType Leaf)) {
         throw 'The normal uninstall did not retain the disposable SQLite profile.'
     }
-    Write-Output 'PASS  Uninstalled the test application and retained SQLite'
+    # Inspect only the synthetic assistant and record counts. Never read credentials.
+    @'
+import { DatabaseSync } from 'node:sqlite'
+const db = new DatabaseSync(process.argv[2], { readOnly: true })
+try {
+  const assistants = db.prepare('SELECT name FROM assistants').all()
+  if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok' ||
+      assistants.length !== 1 || assistants[0].name !== '选择验收' ||
+      db.prepare('SELECT count(*) n FROM desktop_project_trust').get().n !== 1 ||
+      db.prepare('SELECT count(*) n FROM tasks').get().n !== 0) throw Error('Unexpected SQLite state')
+} finally { db.close() }
+'@ | & "$PSScriptRoot\node.exe" '--input-type=module' '-' $db
+    if ($LASTEXITCODE) { throw 'Retained SQLite profile did not pass verification.' }
+    Write-Output 'PASS  Uninstalled the test application and retained the assistant and single remaining trust entry'
     exit 0
 }
 

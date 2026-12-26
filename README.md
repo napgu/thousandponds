@@ -6,7 +6,7 @@
 
 本地版由两个可独立启停的程序组成。**执行端**负责助手、任务、项目授权和本机数据，无需桌面会话或 WebView。**网页服务**将同一套 React 界面提供给本机浏览器。两个进程都只监听 `127.0.0.1`。Linux 上使用供应商密钥仍需解锁用户会话的 Secret Service。
 
-**安装预览版**。在[预发布列表](https://github.com/wsw12321/thousandponds/releases)选择对应版本。使用浏览器请选 `ThousandPonds-Local` 的 Windows x64 ZIP 或 Linux x86_64 tar.gz，先[验签](docs/v1/预览签名.md#手动验证双进程包)，再按[启动和备份说明](docs/v1/本地执行端与网页服务.md#本机启动升级和停止)操作。原 NSIS 和 AppImage 只更新桌面版。请先停止旧后台，勿让两套程序同时占用原数据。
+**安装预览版**。在[预发布列表](https://github.com/napgu/thousandponds/releases)选择对应版本。使用浏览器请选 `ThousandPonds-Local` 的 Windows x64 ZIP 或 Linux x86_64 tar.gz，先[验签](docs/v1/预览签名.md#手动验证双进程包)，再按[启动和备份说明](docs/v1/本地执行端与网页服务.md#本机启动升级和停止)操作。原 NSIS 和 AppImage 只更新桌面版。请先停止旧后台，勿让两套程序同时占用原数据。
 
 **从源码构建**。在仓库根目录运行，需 Node.js 24、Python 3.11+、Rust 和本机 C/C++ 编译工具。Windows 将 `python3` 换成 `python`。
 
@@ -23,6 +23,8 @@ python3 -IB scripts/package_local.py
 Windows 运行同名 `.exe`。构建目录已存在时，用 `--output` 指定新目录。此包独立于原签名安装包，保留原版安装、升级和本机维护入口。[详细用法、权限与验收](docs/v1/本地执行端与网页服务.md)
 
 ## 原桌面版与安装升级
+
+**已安装 0.1.1-preview.14 的用户**需要在仓库迁移后的首个签名预览版发布后，[手动验签并安装一次](docs/v1/桌面更新.md#仓库迁移后的首次升级)。旧客户端会拒绝仓库改名产生的额外跳转。请保留现有数据，不要使用 Actions 中间附件。
 
 当前是开发版。[Windows x64 构建与实机清单](docs/v1/Windows实机清单.md)列出未签名 NSIS 安装包的生成方式、系统要求、支持的原版 CLI 和实测范围。Linux 桌面入口和离线协议见[实测记录与截图](docs/v1/验收记录.md)。macOS 系统钥匙串、签名安装、真实模型服务及 24 小时连续待命仍待实机验收。
 

@@ -3,15 +3,15 @@ import type { Command, Snapshot } from '../src/ipc'
 
 // Real Chromium and xterm.js, simulated HTTP replies. No project, credential,
 // model service, terminal process or native picker is accessed by these tests.
-async function fixture(page: Page, supported = true, headless = false) {
+async function fixture(page: Page, supported = true, headless = false, installed = false) {
   const path = '/临时项目/项目一'
   const output = Buffer.from('\x1b[32m等待审批\x1b[0m\r\n允许修改示例文件？\r\n1. 允许   2. 拒绝\r\n' +
     '\x1b]8;;https://example.invalid\x07链接文字\x1b]8;;\x07\x1b]52;c;SGVsbG8=\x07')
   const snapshot: Snapshot = {
-    codexSource: 'bundled', codexProcesses: [], trustedProjects: [], providers: [], assistants: [],
+    codexSource: installed ? 'local' : 'bundled', codexProcesses: [], trustedProjects: [], providers: [], assistants: [],
     services: [], sessions: [], tasks: [], memories: [], events: [], workerRunning: true,
     autostart: null, keychainSupported: false, cliTextSupported: false,
-    webFeatures: { installed: false, nativeTerminal: false, terminal: supported, fullAccess: !headless, projectPicker: !headless },
+    webFeatures: { installed, nativeTerminal: installed, terminal: supported, fullAccess: !headless, projectPicker: !headless },
   }
   const calls: Command[] = []
   const errors: string[] = []
@@ -248,4 +248,20 @@ test('无头 Full Access 只用于本机单独授权的内置 Codex 终端', asy
   await page.getByRole('option', { name: '内置 Codex' }).click()
   await options.click()
   await expect(full).toHaveCount(0)
+})
+
+test('系统终端显示全局来源，网页终端独立选择且切换位置后撤销授权', async ({ page }) => {
+  const { calls } = await fixture(page, true, false, true)
+  const dialog = page.getByRole('dialog')
+  const source = dialog.getByRole('combobox', { name: '终端 Codex 来源' })
+  await expect(source).toContainText('内置 Codex')
+  await dialog.getByRole('radio', { name: '系统终端' }).check()
+  await expect(source).toHaveCount(0)
+  await expect(dialog).toContainText('系统终端使用本机 Codex 0.180.0')
+  await dialog.getByRole('checkbox').check()
+  await dialog.getByRole('radio', { name: '当前网页' }).check()
+  await expect(source).toContainText('内置 Codex')
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked()
+  await expect(dialog.getByRole('button', { name: '打开网页终端' })).toBeDisabled()
+  expect(calls.filter(c => ['open_interactive', 'terminal_open'].includes(c.op))).toEqual([])
 })

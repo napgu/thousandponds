@@ -425,6 +425,8 @@ test('交互式 CLI 可独立打开，六种选择只传本次用户确认的工
       await expect(launch).toBeDisabled()
       await expect(confirm).not.toBeChecked()
       await dialog.getByRole('radio', { name, exact: true }).check()
+      if (backend === 'codex') await expect(dialog).toContainText('系统终端使用内置 Codex 0.180.0')
+      else await expect(dialog).not.toContainText('系统终端使用')
       if (mode === 'api') {
         await dialog.getByRole('radio', { name: '独立 API' }).check()
         await expect(dialog).toContainText(protocol)

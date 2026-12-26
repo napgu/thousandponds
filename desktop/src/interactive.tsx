@@ -1,7 +1,7 @@
 import { version as codexVersion } from '../../scripts/codex.json'
 import { useState, type FormEvent } from 'react'
 import { FolderOpen, SquareTerminal } from 'lucide-react'
-import { clients, codexModes, codexNames, type Cli, type CodexMode, type CodexSource, type ConnectionMode, type Project } from './ipc'
+import { agentEngine, clients, codexModes, codexNames, type Cli, type CodexMode, type CodexSource, type ConnectionMode, type Project } from './ipc'
 import { Select } from './select'
 import { DirectoryAccess, projectPaths } from './project'
 import { useApp } from './state'
@@ -186,6 +186,11 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
                 : <>使用独立临时配置，正常退出后清理，不注销日常账号。请在终端填写 {client.protocol} 的完整 HTTPS 地址、模型和密钥。{inline && '即使密钥不回显，输入也会经过当前网页和执行端。'}</>}
             </p>
           </fieldset>
+          {!inline && backend === 'codex' && (
+            <p className="mode-info" aria-live="polite">
+              系统终端使用{agentEngine(snapshot.codexSource)}。可在「全局设置」中更改助手 Codex 来源。
+            </p>
+          )}
           {codex && <div className="terminal-policy">
             <div>Codex 来源
               <Select label="终端 Codex 来源" disabled={disabled} value={source}

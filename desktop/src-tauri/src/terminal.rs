@@ -101,7 +101,7 @@ pub(super) fn pick_project<R: Runtime>(app: &AppHandle<R>) -> Result<Option<Vec<
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("为本次助手任务选择项目目录（可多选）")
+        .set_title("选择本次使用的项目目录（可多选）")
         .blocking_pick_folders();
     picked
         .map(|items| {

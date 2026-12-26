@@ -12,7 +12,7 @@ const launcher = /^http:\/\/tauri\.localhost\/(?:index\.html)?$/
 export async function selectFolder(appId, folder) {
   const picker = join(import.meta.dirname, '../../scripts/windows_picker.ps1')
   await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', picker,
-    String(appId), '为本次助手任务选择项目目录（可多选）', folder], { timeout: 25_000 })
+    String(appId), '选择本次使用的项目目录（可多选）', folder], { timeout: 25_000 })
 }
 
 async function copyLink(port, keyboard) {

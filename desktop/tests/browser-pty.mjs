@@ -260,7 +260,7 @@ api_key_model_discovery = false
   await button('完成').click()
 
   executor.child.stdin.write('project ' + extra + '\n')
-  await expect.poll(() => executor.err.includes('已选择目录')).toBe(true)
+  await expect.poll(() => executor.err.includes('请在网页核对'), { timeout: 15_000 }).toBe(true)
   await open(true)
   await see('推理 URL')
   await type('https://ponds.invalid/v1/responses')

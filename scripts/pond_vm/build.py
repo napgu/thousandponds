@@ -9,28 +9,57 @@ import json
 import lzma
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
 MIRRORS = ("https://deb.debian.org/debian/", "https://snapshot.debian.org/archive/debian/20261122T000000Z/")
 
 
+class PackageRedirect(urllib.request.HTTPRedirectHandler):
+    """Only Debian snapshot's one-hop redirect to the same package is expected."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        filename = urllib.parse.quote(req.full_url.rsplit("/", 1)[-1])
+        if not (req.full_url.startswith(MIRRORS[1]) and code == 302 and re.fullmatch(
+                r"https://snapshot\.debian\.org/file/[0-9a-f]{40}/" + re.escape(filename), newurl)):
+            raise ValueError("Unexpected package redirect")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_package(url, *, timeout):
+    return urllib.request.build_opener(PackageRedirect()).open(url, timeout=timeout)
+
+
+def check_path(path, expected_type):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not expected_type(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError(f"Unexpected file type or link: {path.name}")
+    return True
+
+
 def fetch(cache, package, offline):
     name = package["Filename"]
     size = int(package["Size"])
     path = cache / Path(name).name
-    if not path.exists():
+    cached = check_path(path, stat.S_ISREG)
+    if not cached:
         if offline:
             raise FileNotFoundError(f"Debian package missing from cache: {name}")
         for base in MIRRORS:
             try:
-                with urllib.request.urlopen(base + name, timeout=120) as response:
-                    if not response.url.startswith("https://"):
-                        raise ValueError("Refusing non-HTTPS mirror")
+                with open_package(base + name, timeout=120) as response:
+                    if response.status != 200:
+                        raise ValueError("Unexpected Debian package response")
                     data = response.read(size + 1)
                 break
             except OSError:
@@ -41,9 +70,11 @@ def fetch(cache, package, offline):
             data = local.read(size + 1)
     if len(data) != size or hashlib.sha256(data).hexdigest() != package["SHA256"]:
         raise ValueError(f"Debian package failed SHA-256 verification: {name}")
-    if not path.exists():
-        with path.open("xb") as local:
-            local.write(data)
+    if not cached:
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            staged = Path(work) / path.name
+            staged.write_bytes(data)
+            staged.replace(path)
     return data
 
 
@@ -160,27 +191,35 @@ def install_codex(cache, output, offline):
         if os.path.lexists(binary):
             cli.verify(binary, pin["sha256"], pin["size"])
         else:
-            if not archive.exists():
+            if check_path(archive, stat.S_ISREG):
+                cli.extract(archive, pin, stage / "codex")
+            else:
                 if offline:
                     raise FileNotFoundError(f"Codex package missing from cache: {archive.name}")
-                cli.download(archive, name, pin["archiveSize"])
-            cli.extract(archive, pin, stage / "codex")
+                with tempfile.TemporaryDirectory(dir=cache) as work:
+                    staged = Path(work) / archive.name
+                    cli.download(staged, name, pin["archiveSize"], open_url=open_package)
+                    cli.extract(staged, pin, stage / "codex")
+                    staged.replace(archive)
             (stage / "codex").replace(binary)
         print(pin["sha256"], binary)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if sys.version_info < (3, 10):
+        parser.error("Guest preparation requires Python 3.10 or newer")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cache", type=Path, help="directory of pinned .deb files for offline builds")
+    parser.add_argument("--cache", type=Path, help="directory of pinned .deb and optional Codex .tgz files")
     parser.add_argument("--offline", action="store_true", help="use cached packages only, never download")
     parser.add_argument("--codex", action="store_true", help="stage the pinned Linux CLI for a Windows host")
     parser.add_argument("--update-lock", action="store_true", help="maintainers only, refresh the reviewed image pins")
     args = parser.parse_args()
     if args.offline and not args.cache:
         parser.error("--offline requires --cache")
-    if args.output.is_symlink():
-        parser.error("refusing an output symlink")
+    check_path(args.output, stat.S_ISDIR)
+    if args.cache:
+        check_path(args.cache, stat.S_ISDIR)
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
         cache = args.cache or Path(work)

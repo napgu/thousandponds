@@ -6,6 +6,7 @@ on:
       - scripts/test_native_pty.py
       - scripts/test_linux_launcher.py
       - scripts/test_windows_launcher.py
+      - scripts/pond_vm/**
       - scripts/test_linux_update.py
       - scripts/linux_update_fixture.py
       - scripts/prepare_release.py
@@ -114,7 +115,7 @@ jobs:
           - {os: windows-2022, package: local}
           - {os: ubuntu-22.04, package: appimage}
           - {os: windows-2022, package: nsis}
-    timeout-minutes: 55
+    timeout-minutes: ${{ matrix.package == 'appimage' && 60 || 55 }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -152,7 +153,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential curl wget file libwebkit2gtk-4.1-dev \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev squashfs-tools libfuse2 patchelf \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev squashfs-tools libfuse2 patchelf qemu-system-x86 \
             fcitx5-frontend-gtk3 ibus-gtk3 xvfb xauth xdotool dbus-x11 locales fonts-noto-cjk fcitx5 \
             fcitx5-pinyin fcitx5-module-xorg fcitx5-module-pinyinhelper libime-data-language-model ibus ibus-libpinyin
           sudo locale-gen zh_CN.UTF-8
@@ -166,9 +167,9 @@ jobs:
         run: |
           install -m755 target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/ThousandPonds.AppImage"
           bash scripts/test_appimage_ime.sh "$RUNNER_TEMP/ThousandPonds.AppImage"
-      - name: Open the registered browser and edit real files via the installed GTK picker and Codex
+      - name: Use the installed AppImage and Chrome for GTK, Codex, verified image preparation and TCG
         if: matrix.package == 'appimage'
-        run: python -IB scripts/test_linux_launcher.py "$RUNNER_TEMP/ThousandPonds.AppImage"
+        run: python -IB scripts/test_linux_launcher.py "$RUNNER_TEMP/ThousandPonds.AppImage" --prepare-vm
       - name: Exercise the installed launcher, Chrome, directory picker, local confirmation and uninstall
         if: matrix.package == 'nsis'
         shell: pwsh
@@ -185,7 +186,7 @@ jobs:
           $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.water555.thousandponds'
           Rename-Item -LiteralPath (Join-Path $root 'local-v1') -NewName 'ordinary-smoke-v1'
           ./scripts/windows_update_smoke.ps1 -ConfirmDisposable
-      - name: Install and open the NSIS package as a fresh standard user and reconfirm trust after restart
+      - name: Check NSIS as a fresh standard user, trust after restart and missing VM dependency diagnostics
         if: ${{ !cancelled() && matrix.package == 'nsis' && steps.build_installer.outcome == 'success' }}
         shell: pwsh
         run: |

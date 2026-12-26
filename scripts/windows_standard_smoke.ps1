@@ -77,6 +77,7 @@ try {
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok' ||
       assistants.length !== 1 || assistants[0].name !== '选择验收' ||
       db.prepare('SELECT count(*) n FROM desktop_project_trust').get().n !== 1 ||
+      db.prepare('SELECT count(*) n FROM pond_environments').get().n !== 0 ||
       db.prepare('SELECT count(*) n FROM tasks').get().n !== 0) throw Error('Unexpected SQLite state')
 } finally { db.close() }
 '@ | & "$PSScriptRoot\node.exe" '--input-type=module' '-' $db
@@ -110,7 +111,7 @@ try {
         'test_native_pty.py', 'test_windows_launcher.py') {
         Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination "$root\scripts"
     }
-    foreach ($file in 'windows-browser.mjs', 'windows-picker.mjs', 'native-pty.mjs') {
+    foreach ($file in 'windows-browser.mjs', 'windows-picker.mjs', 'native-pty.mjs', 'installed-environment.mjs') {
         Copy-Item -LiteralPath "$desktop\tests\$file" -Destination "$root\desktop\tests"
     }
     foreach ($package in '@playwright\test', 'playwright', 'playwright-core') {

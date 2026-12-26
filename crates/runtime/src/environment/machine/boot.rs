@@ -311,6 +311,8 @@ pub(super) fn initialized(dir: &Path) -> Result<(), String> {
 
 pub(super) struct Boot {
     pub(super) command: Command,
+    #[cfg(windows)]
+    pub(super) link: super::pipe::Link,
     _files: Vec<TempPath>,
 }
 
@@ -356,11 +358,25 @@ impl Boot {
             _ => return Err(CODEX.into()),
         }
         let initialize = disk(dir, u64::from(config.disk_gib) << 30, fresh)?;
+        #[cfg(windows)]
+        let link = super::pipe::Link::new();
+        #[cfg(windows)]
+        let (channel, auth) = (link.chardev(), link.parameter());
+        #[cfg(not(windows))]
+        let (channel, auth) = ("stdio,id=pond,signal=off".to_owned(), "");
         command
             .current_dir(dir)
             .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdin(if cfg!(windows) {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stdout(if cfg!(windows) {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stderr(Stdio::null())
             .args([
                 "-nodefaults",
@@ -393,18 +409,14 @@ impl Boot {
             .arg(files[1].file_name().ok_or(IMAGE)?)
             .arg("-append")
             .arg(format!(
-                "console=ttyS0 panic=1 quiet pond.fresh={} pond.codex_bytes={size}",
+                "console=ttyS0 panic=1 quiet pond.fresh={} pond.codex_bytes={size}{auth}",
                 u8::from(initialize)
             ))
             .args([
                 "-drive",
                 "file=workspace.raw,format=raw,if=virtio",
                 "-chardev",
-                if cfg!(windows) {
-                    "stdio,id=pond"
-                } else {
-                    "stdio,id=pond,signal=off"
-                },
+                &channel,
                 "-device",
                 "virtio-serial-pci",
                 "-device",
@@ -444,6 +456,8 @@ impl Boot {
         )?;
         Ok(Self {
             command,
+            #[cfg(windows)]
+            link,
             _files: files,
         })
     }

@@ -19,6 +19,8 @@ mod boot;
 pub(super) use boot::{Probe, verify_install};
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod pipe;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -235,8 +237,21 @@ fn supervise(
             return;
         }
     };
-    let mut input = child.stdin.take().expect("QEMU stdin pipe");
-    let mut output = BufReader::new(child.stdout.take().expect("QEMU stdout pipe"));
+    #[cfg(not(windows))]
+    let (mut input, mut output) = (
+        child.stdin.take().expect("QEMU stdin pipe"),
+        BufReader::new(child.stdout.take().expect("QEMU stdout pipe")),
+    );
+    #[cfg(windows)]
+    let mut output = match boot.link.connect(&mut child) {
+        Ok(file) => BufReader::new(file),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = tx.send(Err(e.into()));
+            return;
+        }
+    };
     let process = Arc::new(Mutex::new(child));
     if tx.send(Ok(process.clone())).is_ok() {
         // One request at a time. A broken frame, EOF, or abandoned caller is
@@ -247,6 +262,16 @@ fn supervise(
                 Err(mpsc::RecvTimeoutError::Timeout) if running(&process) => continue,
                 Err(_) => break,
             };
+            #[cfg(windows)]
+            if req.id == 0
+                && let Err(reason) = boot.link.authorize(&mut output)
+            {
+                let _ = terminate(&process);
+                let _ = req.response.send(Err(reason.into()));
+                break;
+            }
+            #[cfg(windows)]
+            let input = output.get_mut();
             let reply = input
                 .write_all(&req.frame)
                 .map_err(|_| OFFLINE)

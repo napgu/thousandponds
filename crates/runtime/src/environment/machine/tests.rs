@@ -92,6 +92,20 @@ fn persistence(spec: Config) {
     )
     .unwrap();
     assert!(rpc(&vm, json!({"op":"read","path":"../etc/passwd"})).is_err());
+    // Exceed the available virtio buffers and verify both directions,
+    // including the UTF-8 data at every pipe/descriptor boundary.
+    let text = "潭0123456789\n".repeat(4500);
+    let path = "跨平台.txt";
+    rpc(
+        &vm,
+        json!({"op":"put","path":path,"before":null,"content":text}),
+    )
+    .unwrap();
+    let got = rpc(&vm, json!({"op":"read","path":path})).unwrap();
+    assert!(
+        got.as_str() == Some(text.as_str()),
+        "large transfer did not round-trip"
+    );
     vm.stop().unwrap();
     assert!(!vm.running());
     assert_eq!(vm.usage(), None);

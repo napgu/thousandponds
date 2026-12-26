@@ -31,7 +31,12 @@ const prompt = '检查目录' + tag()
 const reason = 'Verify temporary directory ' + tag()
 const answer = 'Verified' + tag()
 const model = 'fixture'
-const home = realpathSync(mkdtempSync(join(tmpdir(), 'ponds-pty-')))
+// The Windows launcher restores the OS Temp folder for login mode. Codex
+// refuses to create helper aliases in a CODEX_HOME beneath that folder.
+// Keep the entire fixture in a fresh sibling of Temp on disposable runners.
+const base = win ? process.env.LOCALAPPDATA : tmpdir()
+assert(base, 'Expected a local profile on the disposable Windows runner')
+const home = realpathSync(mkdtempSync(join(base, 'ponds-pty-')))
 const config = join(home, 'config')
 const data = join(home, 'private')
 const project = join(home, '甲 folder')
@@ -129,6 +134,11 @@ async function run() {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const daily = join(config, 'config.toml')
+  // On Server 2022, MXC is unavailable. Without a configured Windows
+  // sandbox, Codex downgrades workspace-write to read-only and rejects
+  // --add-dir. Use the native restricted-token sandbox for this fixture
+  // and prefer MXC where available. Keep manual review on both platforms.
+  const windowsSandbox = win ? 'prefer_mxc = true\n[windows]\nsandbox = "unelevated"\n' : ''
   const settings = `model_provider = "offline"
 model = "${model}"
 check_for_update_on_startup = false
@@ -146,9 +156,9 @@ hooks = false
 plugins = false
 shell_snapshot = false
 api_key_model_discovery = false
-`
+${windowsSandbox}`
   writeFileSync(daily, settings)
-  const executor = launch('executor', '--project', project, '--project', extra)
+  const executor = launch('executor', '--terminal-project', project, '--terminal-project', extra)
   await expect.poll(() => existsSync(join(data, 'executor-v1.endpoint')), { timeout: 20_000 }).toBe(true)
   const web = launch('web')
   const link = () => web.out.match(/^http:\/\/127\.0\.0\.1:\d+\/#ticket=[a-f0-9]{64}$/m)?.[0]
@@ -262,7 +272,7 @@ api_key_model_discovery = false
   assert((await (await closed).json()).ok)
   await button('完成').click()
 
-  executor.child.stdin.write('project ' + extra + '\n')
+  executor.child.stdin.write('terminal-project ' + extra + '\n')
   await expect.poll(() => executor.err.includes('请在网页核对'), { timeout: 15_000 }).toBe(true)
   await open(true)
   await see('推理 URL')

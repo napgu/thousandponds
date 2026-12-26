@@ -225,7 +225,7 @@ test('百川阁官方接入经浏览器确认、一次性兑换和模型发现�
       return reply
     })
     expect(await page.evaluate(() => '__TAURI_INTERNALS__' in window)).toBe(false)
-    await page.getByRole('button', { name: '全局设置' }).click()
+    await page.getByRole('button', { name: '全局设置', exact: true }).click()
     await page.getByRole('button', { name: '供应商设置' }).click()
     const oldCard = page.getByRole('article').filter({ hasText: '旧助手' })
     await expect(oldCard).toContainText('重新授权')

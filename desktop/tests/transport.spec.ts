@@ -58,7 +58,7 @@ test('选择框中方向键只浏览，Escape 逐层退出，Tab 继续表单，
     changes.push(request)
     return { ok: true, id: null }
   })
-  const settings = page.getByRole('button', { name: '全局设置' })
+  const settings = page.getByRole('button', { name: '全局设置', exact: true })
   await settings.click()
   const dialog = page.getByRole('dialog')
   const shortcut = combo(dialog, '发送快捷键')
@@ -154,7 +154,7 @@ test('IPC 回执丢失时不回显秘密、不自动重试', async ({ page }) =>
     changes++
     throw new Error(marker)
   })
-  await page.getByRole('button', { name: '全局设置' }).click()
+  await page.getByRole('button', { name: '全局设置', exact: true }).click()
   await page.getByRole('button', { name: '供应商设置' }).click()
   await page.getByRole('button', { name: '添加供应商' }).click()
   const dialog = page.getByRole('dialog')
@@ -184,7 +184,7 @@ test('获取模型时锁定目标，切换地址或协议后清空旧密钥和�
     await pending
     return { ok: true, models: ['one', 'two'] }
   })
-  await page.getByRole('button', { name: '全局设置' }).click()
+  await page.getByRole('button', { name: '全局设置', exact: true }).click()
   await page.getByRole('button', { name: '供应商设置' }).click()
   await page.getByRole('button', { name: '添加供应商' }).click()
   const dialog = page.getByRole('dialog')

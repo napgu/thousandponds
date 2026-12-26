@@ -36,7 +36,7 @@ async function settings(page: Page, reply: (request: CredentialRequest) => Promi
         throw Error('Unexpected operation')
     }
   })
-  const open = page.getByRole('button', { name: '全局设置' })
+  const open = page.getByRole('button', { name: '全局设置', exact: true })
   const dialog = page.getByRole('dialog', { name: '全局设置' })
   const region = dialog.getByRole('region', { name: '系统凭证库' })
   await open.click()

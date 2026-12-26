@@ -41,7 +41,7 @@ async function settings(page: Page, reply: (request: UpdateRequest) => Promise<R
         throw Error('Unexpected operation')
     }
   })
-  const open = page.getByRole('button', { name: '全局设置' })
+  const open = page.getByRole('button', { name: '全局设置', exact: true })
   const dialog = page.getByRole('dialog', { name: '全局设置' })
   await open.click()
   await expect(dialog).toContainText('当前版本 1.0.0')
@@ -239,7 +239,7 @@ test('网页安装回执 503 后仍跟踪下载和安装，状态读取短暂断
     return unavailable()
   })
   await page.goto('/#ticket=isolated')
-  await page.getByRole('button', { name: '全局设置' }).click()
+  await page.getByRole('button', { name: '全局设置', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('checkbox', { name: '确认退出千潭阁并安装此版本' }).check()
   await dialog.getByRole('button', { name: '下载并安装' }).click()

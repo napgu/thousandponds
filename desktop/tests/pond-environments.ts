@@ -224,6 +224,12 @@ export async function exerciseGuests(
   await page.keyboard.press('Enter')
   await expect(rows).toContainText('VM OK', { timeout: 125_000 })
   await expect(rows).not.toContainText('web-fixture-only-credential')
+  // The same valid workspace Shell used above must be refused while the
+  // provider-authorized Codex PTY is active under the guest's workspace UID.
+  await refused({ op: 'terminal_open', backend: 'shell', source: 'local', mode: 'login', authorized: true,
+    environmentId: b.id, assistantId: b.assistantId, projectId: b.id, cols: 80, rows: 24 })
+  await expect(dialog.getByRole('status')).toContainText('已连接')
+  stage('已拒绝同一工作区内与授权 Codex 并发的 Shell')
   await button(page, '结束终端').click()
   await click(button(page, '确认结束'), 'terminal_close')
   await expect(dialog).toBeHidden()

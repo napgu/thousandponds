@@ -40,6 +40,14 @@ type Output = {ok: true, data: string, nextCursor: number, exited: boolean, trun
 - 缺省 `codexMode` 为 `auto_review`，使用官方 `--approve-for-me`。手动模式传 `manual`，使用工作区读写和按需人工审批。仅 `full_access` 必须同时传 `fullAccessConfirmed: true`，经本人再次确认后关闭 Codex 文件和网络沙箱及操作审批，仍受系统权限和受管策略约束。其余模式省略该确认字段，不自动提高权限。原 CLI 的审批和登录提示均由本人操作，禁止用助手的 `review_project` 或 `answer_question` 代答。
 - 保留登录模式由原 CLI 管理账号和配置。独立 API 模式在终端输入完整 HTTPS 地址、模型和不回显的密钥。临时配置与原账号分开，CLI 只收到本机中继的一次性口令。禁止在启动请求中传入密钥。输入和屏幕字节经过本机网页会话和执行端，即使隐藏回显，页面也能接触输入。只在可信本机使用，禁用输入日志、终端录制和自动剪贴板读写。
 
+### Windows 首次启动
+
+在 Windows 上，首次使用优先按[原版指引](https://learn.chatgpt.com/docs/windows/windows-sandbox)配置 MXC 或提升模式。0.180.0 在没有沙箱后端时会将工作区读写[降为只读](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/config/src/config_toml.rs#L897-L910)。[附加目录检查](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/additional_dirs.rs#L7-L32)根据主目录的有效策略判断能否继续。[Windows Server 2022 首次启动记录](https://github.com/napgu/thousandponds/actions/runs/51983757948/job/160726031175)复现了系统允许写入、原版 CLI 仍因只读拒绝多目录的情形。
+
+未检测到系统配置或受管策略时，自动审核和手动审批的启动提示提供两个选择。输入 `native` 仅沿用原版沙箱配置。输入 `yes` 同时同意本次使用原版非管理员沙箱作为兼容选项。后者网络隔离较弱，提示注入风险较高，可能调整目录访问控制项，仅在组织允许时使用。界面不得自动回答。检测到系统策略或无法核实策略时，保留登录模式不添加兼容选项，独立 API 按原策略停止。保留全部目录，不会改用 Full Access。助手的项目构建仍要求 MXC。
+
+保留登录模式使用 0.180.0 的[兼容解析](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/windows_sandbox.rs#L136-L171)。`--enable experimental_windows_sandbox` 对本次进程生效，已有的 `windows.sandbox` 或旧版提升模式优先。该参数可覆盖旧版同名开关的 false，且上游已经将其[标为移除](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/features/src/lib.rs#L1875-L1888)，升级必须重验。独立 API 只对私有进程指定 `windows.sandbox="unelevated"`。两者均不写用户配置文件。请将测试用的 CODEX_HOME 放在系统 Temp 之外，原版 CLI 不允许在 Temp 下创建辅助命令。
+
 ### 传输和关闭
 
 - 由用户操作会话。Linux 使用 PTY，Windows 使用 ConPTY。使用支持 VT 的终端组件，将 `data` 按标准 Base64 解码为原始字节，按序写入，不逐块按 UTF-8 解码。将键盘、粘贴和组件的终端查询响应按序编码为标准 Base64。每次写入为 1 至 65536 个字节，发送成功仅表示已入队。终端尺寸限制为 2 至 512 列、2 至 256 行。

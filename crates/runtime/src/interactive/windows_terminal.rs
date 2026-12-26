@@ -187,6 +187,23 @@ impl Terminal {
         result
     }
 
+    pub(super) fn confirm_workspace(&self) -> Result<bool, String> {
+        eprintln!(
+            "Windows 工作区读写需要原版沙箱。优先保留原有 MXC 或提升模式。\n未配置时，非管理员沙箱的网络隔离较弱，提示注入风险较高，可能调整目录访问控制项。仅在组织允许时使用。\n输入 native 仅沿用原版设置。若未配置沙箱，可能只读或无法添加目录。"
+        );
+        match self
+            .read(
+                "输入 yes 确认启动并允许本次使用非管理员沙箱，或输入 native，其他输入取消  ",
+                false,
+            )?
+            .as_str()
+        {
+            "yes" => Ok(true),
+            "native" => Ok(false),
+            _ => Err(CANCEL.into()),
+        }
+    }
+
     pub(super) fn confirm(&self) -> Result<(), String> {
         if self
             .read("本人确认并启动，请输入 yes 后回车，其他输入取消  ", false)?

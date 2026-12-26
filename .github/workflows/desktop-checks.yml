@@ -93,6 +93,9 @@ jobs:
         run: cargo build --locked -p thousandponds-local
       - name: Verify bundled CLI with a disposable profile, owner Web session and PTY
         run: python -IB scripts/test_native_pty.py target/debug --preset full_access
+      - name: Verify manual approval with two roots and the owner-confirmed Windows sandbox
+        if: runner.os == 'Windows'
+        run: python -IB scripts/test_native_pty.py target/debug --preset manual
       - name: Select and append projects through WebView2 and the native Windows folder picker
         if: runner.os == 'Windows'
         run: node desktop/tests/windows-picker.mjs

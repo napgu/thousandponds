@@ -67,6 +67,8 @@ struct Settings {
 }
 
 struct Launch {
+    #[cfg(windows)]
+    allow_non_admin: bool,
     bundled: bool,
     settings: Settings,
     backend: Backend,
@@ -135,6 +137,8 @@ fn prepare_with(
         cli::verified_native(backend).map_err(|e| e.to_string())?
     };
     Ok(Launch {
+        #[cfg(windows)]
+        allow_non_admin: false,
         bundled: bundled.is_some(),
         settings,
         backend,
@@ -310,7 +314,16 @@ impl Launch {
             }
         })?;
         match self.backend {
-            Backend::Codex => codex::configure(&mut cmd, &self.dir, api, &self.settings)?,
+            Backend::Codex => {
+                codex::configure(&mut cmd, &self.dir, api, &self.settings)?;
+                #[cfg(windows)]
+                codex::windows_workspace(
+                    &mut cmd,
+                    self.settings.preset,
+                    api.is_some(),
+                    self.allow_non_admin && windows_policy::codex(),
+                );
+            }
             Backend::Claude => claude::configure(&mut cmd, &self.dir, api)?,
             Backend::Opencode => opencode::configure(&mut cmd, &self.dir, api)?,
             Backend::Responses => return Err(BAD_REQUEST.into()),
@@ -355,7 +368,21 @@ impl Launch {
         )
     }
 
-    fn interact(&self, tty: &terminal::Terminal) -> Result<(), String> {
+    fn confirm(&mut self, tty: &terminal::Terminal) -> Result<(), String> {
+        #[cfg(windows)]
+        if self.backend == Backend::Codex && self.settings.preset != Some(CodexMode::FullAccess) {
+            if windows_policy::codex() {
+                self.allow_non_admin = tty.confirm_workspace()?;
+                return Ok(());
+            }
+            eprintln!(
+                "检测到系统配置或无法核实策略。沿用原版沙箱设置。若工作区只读或无法添加目录，请向管理员确认 Windows 沙箱策略。"
+            );
+        }
+        tty.confirm()
+    }
+
+    fn interact(&mut self, tty: &terminal::Terminal) -> Result<(), String> {
         eprintln!(
             "千潭阁 · {}\n工作目录  {}",
             self.backend.as_str(),
@@ -384,7 +411,7 @@ impl Launch {
             eprintln!(
                 "保留登录态 · 不注入 API 凭据。请在原版 CLI 检查实际账号与计费方式，已有配置和插件可能生效。"
             );
-            tty.confirm()?;
+            self.confirm(tty)?;
             return self.run(tty, None);
         }
         let suffix = match self.backend {
@@ -416,7 +443,7 @@ impl Launch {
                 "Claude Code 首次可能询问是否使用临时口令，显示的后缀与真实 Key 不同。请亲自选择，如要求另行登录请退出。"
             );
         }
-        tty.confirm()?;
+        self.confirm(tty)?;
         let key: Zeroizing<String> = tty.read("本次 API Key（隐藏输入）  ", true)?;
         let profile = profile()?;
         let guard = guard::Guard::start(self.backend, url, &model, key)?;
@@ -457,7 +484,7 @@ pub fn terminal_main(args: Vec<OsString>) -> i32 {
             None => Settings::default(),
         };
         let bundled = env::var_os(BUNDLED_CODEX).map(PathBuf::from);
-        let launch = prepare_with(
+        let mut launch = prepare_with(
             backend.to_str().ok_or(BAD_REQUEST)?,
             mode.to_str().ok_or(BAD_REQUEST)?,
             Path::new(dir),

@@ -55,7 +55,7 @@ pub(super) fn files_absent(root: &Path, dirs: &[&str], names: &[&str]) -> bool {
 }
 
 pub(super) fn codex() -> bool {
-    // 0.178.0 uses the ProgramData known folder and an optional HKLM path.
+    // 0.180.0 uses the ProgramData known folder and an optional HKLM path.
     // It can fall back to C:\ProgramData if the relocated folder is missing.
     let files = ["config.toml", "requirements.toml", "managed_config.toml"];
     let dirs = ["OpenAI", "Codex"];

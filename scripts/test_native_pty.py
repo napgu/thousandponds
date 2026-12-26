@@ -333,7 +333,11 @@ def main():
     args = parser.parse_args()
     if args.browser and args.preset != "auto_review":
         parser.error("--browser tests the default automatic review preset only")
-    with tempfile.TemporaryDirectory() as folder, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
+    # Windows login mode uses the OS-known Temp path. Codex refuses to
+    # create helper aliases anywhere below that path, including CODEX_HOME.
+    base = os.environ["LOCALAPPDATA"] if os.name == "nt" else None
+    with tempfile.TemporaryDirectory(dir=base, prefix="ponds-pty-") as folder, \
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
         server.calls = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

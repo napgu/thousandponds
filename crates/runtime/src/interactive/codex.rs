@@ -6,6 +6,33 @@ use std::{fs, io, path::Path, process::Command};
 const POLICY_ERROR: &str = "无法确认 Codex 的系统或受管配置与独立 API 兼容，未启动。";
 const PROJECT_ERROR: &str = "无法隔离此项目的 Codex 配置，请检查项目配置后再使用独立 API。";
 
+// 0.180.0 translates workspace-write into read-only on Windows without a
+// sandbox backend. The TUI then rejects --add-dir before it can show setup.
+// For the owner's CLI use the pinned release's compatibility fallback, which
+// ranks below [windows].sandbox and elevated_windows_sandbox. Never replace
+// an explicit MXC/elevated choice with -c windows.sandbox="unelevated".
+#[cfg(any(windows, test))]
+pub(super) fn windows_workspace(
+    cmd: &mut Command,
+    preset: Option<CodexMode>,
+    private_api: bool,
+    unmanaged: bool,
+) {
+    if !unmanaged
+        || !matches!(
+            preset,
+            None | Some(CodexMode::AutoReview | CodexMode::Manual)
+        )
+    {
+        return;
+    }
+    if private_api {
+        cmd.args(["-c", r#"windows.sandbox="unelevated""#]);
+    } else {
+        cmd.args(["--enable", "experimental_windows_sandbox"]);
+    }
+}
+
 pub(super) fn configure(
     cmd: &mut Command,
     dir: &Path,
@@ -295,6 +322,45 @@ mod tests {
             cmd.get_envs().collect::<Vec<_>>(),
             [(OsStr::new("CODEX_HOME"), Some(OsStr::new("/daily")))]
         );
+    }
+
+    #[test]
+    fn windows_workspace_keeps_each_root_and_respects_managed_or_explicit_modes() {
+        for mode in [
+            None,
+            Some(CodexMode::AutoReview),
+            Some(CodexMode::Manual),
+            Some(CodexMode::FullAccess),
+        ] {
+            for api in [false, true] {
+                for unmanaged in [false, true] {
+                    let mut cmd = Command::new("codex");
+                    let settings = Settings {
+                        preset: mode,
+                        additional: vec![("/第二 项目".into(), "id".into())],
+                    };
+                    configure(&mut cmd, Path::new("/第一"), None, &settings).unwrap();
+                    let before = cmd.get_args().count();
+                    windows_workspace(&mut cmd, mode, api, unmanaged);
+                    let args = cmd
+                        .get_args()
+                        .map(|a| a.to_str().unwrap())
+                        .collect::<Vec<_>>();
+                    assert!(args.windows(2).any(|a| a == ["--add-dir", "/第二 项目"]));
+                    if !unmanaged || mode == Some(CodexMode::FullAccess) {
+                        assert_eq!(args.len(), before);
+                    } else {
+                        let expected = if api {
+                            ["-c", r#"windows.sandbox="unelevated""#]
+                        } else {
+                            ["--enable", "experimental_windows_sandbox"]
+                        };
+                        assert_eq!(&args[before..], expected);
+                        assert!(!args.contains(&"danger-full-access"));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

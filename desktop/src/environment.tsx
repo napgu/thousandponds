@@ -7,6 +7,7 @@ import {
 import { Select } from './select'
 import { useApp } from './state'
 import { dispatch } from './transport'
+import { ProjectTransfer } from './projectTransfer'
 import './environment.css'
 
 const templates = {
@@ -49,8 +50,8 @@ function ImagePreparation({ host }: { host: EnvironmentHost }) {
       </p>}
       {download && host.python && <>
         <p>调用本机 Python，从网络下载固定版本的 Debian 软件包和原版 Linux Codex，核验后写入当前用户的私有镜像目录。
-          首次下载约 203 MiB，请预留 1.5 GiB 空间。</p>
-        <small>不会安装 QEMU、启用系统功能、写入项目目录或覆盖手动镜像。</small>
+          首次下载约 205 MiB，请预留 1.5 GiB 空间。</p>
+        <small>本机下载程序可使用无需账号的 HTTPS 代理，代理设置不会传入虚拟机。不会安装 QEMU、启用系统功能、写入项目目录或覆盖手动镜像。</small>
         <label className="check">
           <input type="checkbox" checked={consent} disabled={busy} onChange={e => agree(e.target.checked)} />
           我同意下载并核验上述文件，授权本次准备。
@@ -356,7 +357,10 @@ function Manage({ env, assistant, host }: Context & { env: Environment }) {
         )}
       </div>
       <small>停止后保留工作区，关闭网页不会停机。请先结束环境终端和活动任务，再停止环境。</small>
-      {running ? <Transfer env={env} /> : idle && (
+      {running ? <>
+        <Transfer env={env} />
+        <ProjectTransfer key={env.pid} environmentId={env.id} />
+      </> : idle && (
         <details className="vm-delete" onToggle={e => {
           if (!e.currentTarget.open) { setId(''); accept(false) }
         }}>

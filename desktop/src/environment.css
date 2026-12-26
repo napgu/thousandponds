@@ -25,3 +25,15 @@ dialog.environment-dialog { width: min(560px,94vw); max-height: 94dvh }
   .vm-quotas { gap: 6px; font-size: 12px }
   .vm-quotas svg { display: none }
 }
+.directory-form, .directory-preview { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere }
+.directory-preview ul {
+  list-style: none; padding: 0; max-height: 160px; overflow: auto;
+  border-radius: 8px; border: 1px solid var(--line);
+}
+.directory-preview button {
+  width: 100%; display: flex; justify-content: space-between; align-items: start;
+  gap: 12px; text-align: left; font-size: 13px; padding: 8px;
+}
+.directory-preview small { flex: none }
+.directory-preview button[aria-pressed=true] { background: var(--mist); color: var(--green) }
+.directory-preview textarea { font-family: monospace }

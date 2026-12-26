@@ -29,6 +29,7 @@ export type EnvironmentHost = {
   preparationError?: string | null
   python?: boolean
 }
+export type EnvironmentFile = { path: string; content: string }
 type EnvironmentRequest =
   | { op: 'prepare_environment_image'; confirmed: true }
   | { op: 'cancel_environment_image' }
@@ -39,6 +40,8 @@ type EnvironmentRequest =
   | { op: 'delete_environment'; environmentId: ID; confirmId: string }
   | { op: 'import_environment'; environmentId: ID; path: string; content: string; authorized: true }
   | { op: 'export_environment'; environmentId: ID; path: string; authorized: true }
+  | { op: 'import_environment_project'; environmentId: ID; path: string; files: EnvironmentFile[]; authorized: true }
+  | { op: 'export_environment_project'; environmentId: ID; path: string; authorized: true }
 export const codexModes = { auto_review: '自动审核', manual: '手动审批', full_access: 'Full Access' }
 export type CodexMode = keyof typeof codexModes
 export type Project = {
@@ -203,6 +206,7 @@ export type Command =
 export type Reply =
   | TerminalReply
   | { ok: true; content: string }
+  | { ok: true; files: EnvironmentFile[]; data: string }
   | { ok: true; connectionId: ID; redirectOrigin: string }
   | { ok: true; connectModels: string[] | null }
   | { ok: true; models: string[] }
@@ -299,7 +303,9 @@ export type Assistant = Snapshot['assistants'][number]
 export type Service = Snapshot['services'][number]
 export type Memory = Snapshot['memories'][number]
 export type Task = Snapshot['tasks'][number]
-export type Write = Exclude<Command, { op: 'snapshot' | 'fetch_models' | 'pick_project' | 'export_environment' } | UpdateRequest | CredentialRequest | ConnectRequest | TerminalRequest>
+export type Write = Exclude<Command, {
+  op: 'snapshot' | 'fetch_models' | 'pick_project' | 'export_environment' | 'export_environment_project'
+} | UpdateRequest | CredentialRequest | ConnectRequest | TerminalRequest>
 
 export const codexNames = { bundled: '内置 Codex', local: '本机 Codex' }
 export const agentEngine = (source: CodexSource) => codexNames[source] + ' ' + codexVersion

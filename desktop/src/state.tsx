@@ -253,7 +253,8 @@ export function usePonds() {
     let id: ID | null
     const environmentChange = request.op === 'prepare_environment_image' || request.op === 'cancel_environment_image' ||
       request.op === 'start_environment' || request.op === 'stop_environment' ||
-      request.op === 'import_environment' || request.op === 'configure_environment'
+      request.op === 'import_environment' || request.op === 'import_environment_project' ||
+      request.op === 'configure_environment'
     try {
       // Drain the previous read before the mutation, and never retry a write on transport failure.
       if (polling.current) await polling.current

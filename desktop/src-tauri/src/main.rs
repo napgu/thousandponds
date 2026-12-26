@@ -15,6 +15,9 @@ use thousandponds_runtime::app::Autostart;
 use thousandponds_runtime::app::Desktop;
 
 mod browser;
+mod launcher;
+use launcher::Launcher;
+use thousandponds_local::policy;
 #[cfg(target_os = "linux")]
 mod linux_credentials;
 mod terminal;
@@ -55,73 +58,102 @@ impl Autostart for Login {
     }
 }
 
+// The launcher has no business IPC, no arguments for the system browser
+// and no access to session tokens. Its fixed command issues one short link.
 #[tauri::command]
-async fn dispatch<R: tauri::Runtime>(
-    app: AppHandle<R>,
-    request: Value,
-    desktop: tauri::State<'_, Arc<Desktop>>,
-) -> Result<Value, ()> {
-    let host = desktop.inner().clone();
-    Ok(tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "linux")]
-        if let Some(reply) = linux_credentials::dispatch(&app, &request) {
-            return reply;
-        }
-        if update::handles(&request) {
-            return update::dispatch(&app, &host, request);
-        }
-        if request == json!({"op":"start_connect"}) {
-            #[cfg(target_os = "linux")]
-            if !linux_credentials::can_start_connect() {
-                return json!({"ok":false,"error":"无法确认系统凭证库可用。请先前往「全局设置」→「运行设置」检查凭证库，再接入百川阁。"});
+async fn launch<R: tauri::Runtime>(app: AppHandle<R>, request: String) -> Result<Value, ()> {
+    if !matches!(request.as_str(), "copy" | "open")
+        || !app
+            .get_webview_window("main")
+            .is_some_and(|w| w.is_visible().unwrap_or(false))
+    {
+        return Err(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let launcher = app.try_state::<Launcher>().ok_or(())?;
+        Ok(match launcher.link() {
+            Ok(link) if request == "open" && browser::open(&link) => json!({"ok":true}),
+            Ok(link) if request == "copy" => json!({"ok":true,"link":link}),
+            Ok(_) => {
+                json!({"ok":false,"error":"未能打开浏览器。请右键复制链接，在本机浏览器打开。"})
             }
-            return host
-                .start_connect(|url| {
-                    app.get_webview_window("main")
-                        .is_some_and(|w| w.is_visible().unwrap_or(false))
-                        && browser::open(url)
-                })
-                .unwrap_or_else(|error| json!({"ok":false,"error":error}));
-        }
-        if request["op"] == "pick_project" {
-            // Only an opaque prior selection can be supplied by the webview.
-            // Every additional path must come from another native picker.
-            let previous = request["previousProjectId"].as_str();
-            let expected = match previous {
-                Some(id) => json!({"op":"pick_project","previousProjectId":id}),
-                None => json!({"op":"pick_project"}),
-            };
-            if request != expected {
-                return json!({"ok":false,"error":"请选择本机项目目录。"});
-            }
-            let selection = terminal::pick_project(&app)
-                .and_then(|dirs| dirs.map(|paths| match previous {
-                    Some(id) => host.append_projects(id, &paths),
-                    None => host.select_projects(&paths),
-                }).transpose());
-            return match selection {
-                Ok(project) => json!({"ok": true, "project": project}),
-                Err(error) => json!({"ok": false, "error": error}),
-            };
-        }
-        if request["op"] == "open_interactive" {
-            return match terminal::open(&app, &host, request) {
-                Ok(()) => json!({"ok": true, "id": null}),
-                Err(error) => json!({"ok": false, "error": error}),
-            };
-        }
-        #[cfg(target_os = "linux")]
-        if request["op"] == "snapshot" {
-            let mut reply = host.dispatch(request);
-            if let Some(snapshot) = reply.get_mut("snapshot") {
-                snapshot["linuxCredentials"] = json!(true);
-            }
-            return reply;
-        }
-        host.dispatch(request)
+            Err(message) => json!({"ok":false,"error":message}),
+        })
     })
     .await
-    .unwrap_or_else(|_| json!({"ok": false, "error": "本地服务未能完成操作，请刷新检查。"})))
+    .map_err(|_| ())?
+}
+
+// Invoked on a blocking worker only after authenticated loopback IPC.
+fn dispatch<R: tauri::Runtime>(app: &AppHandle<R>, host: &Desktop, request: Value) -> Value {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    if !policy::allows(&request, true) {
+        return json!({"ok":false,"error":"网页端不支持此操作或参数。"});
+    }
+    if policy::full_access(&request) {
+        static PENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_guard) = PENDING.try_lock() else {
+            return json!({"ok":false,"error":"请先完成上一次本机确认。"});
+        };
+        let start = std::time::Instant::now();
+        let approved = app
+            .dialog()
+            .message(policy::FULL_ACCESS_WARNING)
+            .title("千潭阁 · 本机确认")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "允许本次使用".into(),
+                "取消".into(),
+            ))
+            .blocking_show();
+        if !approved || start.elapsed().as_secs() >= 50 {
+            return json!({"ok":false,"error":"本机已取消或确认超时，未提交任务。"});
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(reply) = linux_credentials::dispatch(app, &request) {
+        return reply;
+    }
+    if update::handles(&request) {
+        return update::dispatch(app, host, request);
+    }
+    if request == json!({"op":"start_connect"}) {
+        #[cfg(target_os = "linux")]
+        if !linux_credentials::can_start_connect() {
+            return json!({"ok":false,"error":"无法确认系统凭证库可用。请先前往「全局设置」→「运行设置」检查凭证库，再接入百川阁。"});
+        }
+        return host
+            .start_connect(browser::open)
+            .unwrap_or_else(|error| json!({"ok":false,"error":error}));
+    }
+    if request["op"] == "pick_project" {
+        let previous = request["previousProjectId"].as_str();
+        let selection = terminal::pick_project(app).and_then(|dirs| {
+            dirs.map(|paths| match previous {
+                Some(id) => host.append_projects(id, &paths),
+                None => host.select_projects(&paths),
+            })
+            .transpose()
+        });
+        return match selection {
+            Ok(project) => json!({"ok": true, "project": project}),
+            Err(error) => json!({"ok": false, "error": error}),
+        };
+    }
+    if request["op"] == "open_interactive" {
+        return match terminal::open(app, host, request) {
+            Ok(()) => json!({"ok": true, "id": null}),
+            Err(error) => json!({"ok": false, "error": error}),
+        };
+    }
+    let mut reply = host.dispatch(request);
+    if let Some(snapshot) = reply.get_mut("snapshot") {
+        snapshot["webFeatures"] = policy::capabilities(true, true);
+        #[cfg(target_os = "linux")]
+        {
+            snapshot["linuxCredentials"] = json!(true);
+        }
+    }
+    reply
 }
 
 // WebView2 initialization pumps the Windows message loop. A second launch
@@ -211,6 +243,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         app.package_info().version.to_string(),
     )?);
     app.manage(Arc::new(host));
+    app.manage(Launcher::start(app.handle().clone(), data)?);
 
     let open = MenuItem::with_id(app, "open", "打开千潭阁", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出并停止待命", true, None::<&str>)?;
@@ -240,6 +273,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    if let Some(status) = launcher::web_child() {
+        std::process::exit(status);
+    }
     // Child terminals never initialize the GUI, single-instance plugin, database or worker.
     if let Some(status) = terminal::run_helper(std::env::args_os().skip(1).collect()) {
         std::process::exit(status);
@@ -262,13 +298,12 @@ fn main() {
             .build(),
     );
     let app = builder
-        .invoke_handler(tauri::generate_handler![dispatch])
+        .invoke_handler(tauri::generate_handler![launch])
         .setup(setup)
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
-                window.state::<Arc<Desktop>>().cancel_connect();
             }
         })
         .build(tauri::generate_context!())
@@ -288,6 +323,9 @@ fn main() {
             }
         }
         RunEvent::Exit => {
+            if let Some(launcher) = handle.try_state::<Launcher>() {
+                launcher.shutdown();
+            }
             if let Some(host) = handle.try_state::<Arc<Desktop>>() {
                 host.shutdown();
             }
@@ -466,7 +504,7 @@ mod tests {
                 .build(),
         );
         let app = builder
-            .invoke_handler(tauri::generate_handler![dispatch])
+            .invoke_handler(tauri::generate_handler![launch])
             .build(tauri::generate_context!())
             .unwrap();
         let window = |label| {
@@ -494,6 +532,12 @@ mod tests {
         assert!(invoke(&main, local, "plugin:autostart|is_enabled", Value::Null).is_err());
         let denied = invoke(&main, local, "plugin:dialog|open", Value::Null).unwrap_err();
         assert!(denied.to_string().contains("not allowed"), "{denied}");
+        assert!(invoke(&main, local, "dispatch", create.clone()).is_err());
+        assert!(invoke(&other, local, "launch", json!("copy")).is_err());
+        assert!(invoke(&main, "https://example.org/", "launch", json!("copy")).is_err());
+        assert!(invoke(&main, local, "launch", json!("https://example.org/")).is_err());
+        assert!(invoke(&main, local, "launch", create.clone()).is_err());
+        let owner = |request| dispatch(app.handle(), &host, request);
         let connect = json!({"op":"start_connect"});
         assert!(invoke(&other, local, "dispatch", connect.clone()).is_err());
         for origin in ["https://ai.water555.com/", "https://codex.water555.com/"] {
@@ -523,10 +567,7 @@ mod tests {
             json!({"op":"pick_project","previousProjectId":null}),
             json!({"op":"pick_project","previousProjectId":"stale","paths":[data.path()]}),
         ] {
-            assert_eq!(
-                invoke(&main, local, "dispatch", forged).unwrap()["ok"],
-                false
-            );
+            assert_eq!(owner(forged)["ok"], false);
         }
         let unauthorized =
             json!({"op":"open_interactive","backend":"codex","mode":"api","authorized":false});
@@ -540,7 +581,7 @@ mod tests {
             )
             .is_err()
         );
-        let refused = invoke(&main, local, "dispatch", unauthorized).unwrap();
+        let refused = owner(unauthorized);
         assert_eq!(refused["ok"], false);
         assert!(refused["error"].is_string());
         for op in [
@@ -552,13 +593,10 @@ mod tests {
             assert!(invoke(&other, local, "dispatch", request.clone()).is_err());
             assert!(invoke(&main, "https://example.org/", "dispatch", request.clone()).is_err());
             #[cfg(not(target_os = "linux"))]
-            assert_eq!(
-                invoke(&main, local, "dispatch", request).unwrap()["ok"],
-                false
-            );
+            assert_eq!(owner(request)["ok"], false);
             for field in ["path", "shell", "command", "packages", "args", "authorized"] {
                 let bad = json!({"op":op, (field):"/tmp/fake;echo injected"});
-                let reply = invoke(&main, local, "dispatch", bad).unwrap();
+                let reply = owner(bad);
                 assert_eq!(reply["ok"], false);
                 assert!(!reply.to_string().contains("injected"));
             }
@@ -568,10 +606,10 @@ mod tests {
         assert!(invoke(&main, "https://example.org/", "dispatch", channel.clone()).is_err());
         assert!(invoke(&main, local, "plugin:updater|install", Value::Null).is_err());
         assert!(invoke(&main, local, "plugin:opener|open_url", Value::Null).is_err());
-        let initial = invoke(&main, local, "dispatch", json!({"op":"update_status"})).unwrap();
+        let initial = owner(json!({"op":"update_status"}));
         assert_eq!(initial["update"]["channel"], "stable");
         assert_eq!(initial["update"]["currentVersion"], "0.1.0");
-        let changed = invoke(&main, local, "dispatch", channel).unwrap();
+        let changed = owner(channel);
         assert_eq!(changed["update"]["channel"], "preview");
         assert_eq!(host.update_channel().unwrap(), "preview");
         for bad in [
@@ -583,12 +621,12 @@ mod tests {
             json!({"op":"install_update","channel":"preview","version":"0.1.1-preview.1","authorized":true}),
             json!({"op":"check_update"}),
         ] {
-            let denied = invoke(&main, local, "dispatch", bad).unwrap();
+            let denied = owner(bad);
             assert_eq!(denied["ok"], false);
         }
-        let saved = invoke(&main, local, "dispatch", create).unwrap();
+        let saved = owner(create);
         assert_eq!(saved["ok"], true);
-        let response = invoke(&main, local, "dispatch", json!({"op":"snapshot"})).unwrap();
+        let response = owner(json!({"op":"snapshot"}));
         let snapshot = &response["snapshot"];
         assert_eq!(snapshot["assistants"].as_array().unwrap().len(), 1);
         assert_eq!(snapshot["assistants"][0]["id"], saved["id"]);

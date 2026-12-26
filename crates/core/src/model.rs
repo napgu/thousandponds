@@ -100,6 +100,8 @@ pub struct Service {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
     pub id: String,
     pub assistant_id: String,
     pub service_id: String,
@@ -109,6 +111,8 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
     pub id: String,
     pub root_id: String,
     pub assistant_id: String,

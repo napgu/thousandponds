@@ -134,7 +134,7 @@ fn v2_tasks_and_sessions_migrate_without_project_access() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     let view = store.snapshot().unwrap();
     assert_eq!(view.tasks.len(), 3);

@@ -8,6 +8,21 @@
 - `set_web_preferences` 保存发送快捷键和新助手默认授权。`snapshot.webPreferences` 从本机 SQLite 读取这两项偏好，切换网页端口后仍然有效。
 - [界面测试夹具](../../desktop/tests/fixture.ts)通过 Playwright 拦截网页会话和命令请求。部分用例将请求交给隔离的 Rust `desktop_fixture`，在临时 SQLite 运行助手业务。该进程的标准输入每行接收一个请求对象，标准输出每行返回一个回执。实际网页服务和安装包由[独立工作流](../../.github/workflows/web-migration.yml)验证。
 
+### 专属环境
+
+网页和安装版共用同一[受限接口](../../crates/runtime/src/environment.rs)。`snapshot.environmentHost` 给出平台、QEMU、硬件、镜像、系统 Python 及准备状态。`snapshot.environments` 按助手列出配置、生命周期、进程和资源。请按返回的编号操作，不要根据显示名称或 PID 猜测环境。
+
+| 操作 | 授权和约束 |
+| --- | --- |
+| `prepare_environment_image`、`cancel_environment_image` | 开始下载要求 `confirmed: true`。只接受随执行端编译的配方，返回后在快照查看进度。取消不会删除已经核验的镜像。 |
+| `create_environment`、`configure_environment` | 创建指定 `assistantId`、`template`、`diskGib` 和计算配置，返回新编号。停机重配只接受 `environmentId` 和计算配置。两者均须确认。TCG 还需 `trustedTest: true`。 |
+| `start_environment`、`stop_environment`、`delete_environment` | 启动为异步操作。只有 `running` 能接受新工作。删除要求停机并重复提供完全相同的 `confirmId`。 |
+| `import_environment`、`export_environment` | 本人授权复制相对路径下的单个文本。导入须给出 `content`，不可覆盖。 |
+| `import_environment_project`、`export_environment_project` | 空闲客机使用单层目录名 `path`。导入须给出 `files` 列表，各项只含 `path` 与 `content`。导出返回同一清单和 Base64 编码的 ZIP `data`。所有传输均须 `authorized: true` 和 `environmentId`，不接受宿主路径。[传输限制](专属环境.md#文件任务和审批) |
+| `submit`、`terminal_open` | 传入当前助手的 `environmentId`。选择工作区时，`projectId` 必须和它相同，并独立确认相应授权。不能混用本机目录、登录或预授权。保留旧的本机接口和确认流程。 |
+
+收到错误、连接中断或超时时，先查询快照和实际工作区，避免重复操作。环境控制命令不向模型开放。客机路径、模型授权和进程隔离见[专属环境安全边界](专属环境.md#安全边界与方案选择)。
+
 ## 旧桌面版接口与字段
 
 以下内容保留旧版行为，供迁移对照。旧版唯一入口为 `invoke<Reply>('dispatch', { request })`。Rust 从一个 JSON 值严格反序列化为内部标签 `op` 的 Request 枚举，拒绝未知字段并将解析失败统一映射为通用提示，避免反射输入。仅打包的本地主窗口 main 有该能力，拒绝远端、新窗口、任意路径、原始 SQL、shell、启动参数、读取密钥和调用者身份。UI 渲染纯文本。

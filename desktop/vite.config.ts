@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import tauri from './src-tauri/tauri.conf.json'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -28,7 +27,10 @@ export default defineConfig({
   }],
   clearScreen: false,
   esbuild: { legalComments: 'eof' },
-  preview: { headers: { 'Content-Security-Policy': tauri.app.security.csp } },
+  // Vite serves the browser application. Only the standalone launcher uses IPC.
+  preview: { headers: {
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'",
+  } },
   server: { host: '127.0.0.1', port: 1420, strictPort: true },
   build: { target: 'safari15.4', rollupOptions: { output: { banner: license } } },
 })

@@ -1,3 +1,4 @@
+import { version as codexVersion } from '../../scripts/codex.json'
 import type { TerminalRequest, TerminalReply } from './terminalProtocol'
 
 export type ID = string
@@ -36,6 +37,8 @@ export type ReviewHistory = Pick<ProjectApproval,
   'id' | 'kind' | 'taskId' | 'treeId' | 'rootId' | 'action' | 'policy' | 'risk' | 'reviews'
 > & { outcome: string }
 export type CodexProcess = {
+  cliVersion?: string | null
+  projectRootCount?: number | null
   id: number
   taskId: ID
   source: CodexSource
@@ -167,6 +170,7 @@ export type Reply =
   | { ok: false; error: string } // 可读中文。IPC 连接中断也可能 reject，不自动补发写操作
 
 export type Snapshot = {
+  codexVersion?: string
   webPreferences?: { ctrlToSend: boolean; defaultDelegation: boolean }
   webFeatures?: {
     installed: boolean
@@ -250,7 +254,7 @@ export type Task = Snapshot['tasks'][number]
 export type Write = Exclude<Command, { op: 'snapshot' | 'fetch_models' | 'pick_project' } | UpdateRequest | CredentialRequest | ConnectRequest | TerminalRequest>
 
 export const codexNames = { bundled: '内置 Codex', local: '本机 Codex' }
-export const agentEngine = (source: CodexSource) => codexNames[source] + ' 0.178.0'
+export const agentEngine = (source: CodexSource) => codexNames[source] + ' ' + codexVersion
 export const clients = {
   codex: { name: 'Codex', protocol: 'Responses' },
   claude: { name: 'Claude Code', protocol: 'Messages' },

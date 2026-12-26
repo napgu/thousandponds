@@ -25,6 +25,9 @@ struct Executor {
     // Optional compatibility offer from the local console. The primary
     // entry point has the operating system supply paths at selection time.
     selection: Mutex<Option<PreparedProjects>>,
+    // In headless mode only the console operator can offer a project. No
+    // browser-supplied path can create or inherit this one-use selection.
+    console_project: Mutex<Option<String>>,
 }
 
 impl Executor {
@@ -40,7 +43,12 @@ impl Executor {
         if previous.is_none()
             && let Some(paths) = self.selection.lock().map_err(|_| "无法选择项目。")?.take()
         {
-            return self.host.claim_projects(paths).map(Some);
+            let project = self.host.claim_projects(paths)?;
+            *self
+                .console_project
+                .lock()
+                .map_err(|_| "无法确认本机选择。")? = project["id"].as_str().map(str::to_owned);
+            return Ok(Some(project));
         }
         native::pick_projects()?
             .map(|paths| match previous {
@@ -67,10 +75,22 @@ impl Executor {
                 .start_connect(native::open_connect)
                 .unwrap_or_else(error);
         }
-        if policy::full_access(&request) {
-            match native::confirm(policy::FULL_ACCESS_WARNING) {
+        let console_terminal = request["op"] == "terminal_open"
+            && self.console_project.lock().is_ok_and(|mut selection| {
+                let matched = selection
+                    .as_ref()
+                    .is_some_and(|id| request["projectId"] == *id);
+                if matched {
+                    selection.take();
+                }
+                matched
+            });
+        if let Some(message) = policy::local_confirmation(&request)
+            && !console_terminal
+        {
+            match native::confirm(message) {
                 Ok(true) => (),
-                Ok(false) => return error("已取消本次 Full Access，未提交任务。".into()),
+                Ok(false) => return error("已取消本次本机授权，请核对后重试。".into()),
                 Err(reason) => return error(reason),
             }
         }
@@ -88,6 +108,7 @@ pub fn run_executor(host: Desktop, dir: &Path, projects: &[PathBuf]) -> Result<(
     let owner = Arc::new(Executor {
         host,
         selection: Mutex::new(None),
+        console_project: Mutex::new(None),
     });
     if !projects.is_empty() {
         owner.select(projects)?;

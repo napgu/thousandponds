@@ -1,3 +1,4 @@
+import { version as codexVersion } from '../../scripts/codex.json'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { FolderOpen, SquareTerminal } from 'lucide-react'
 import { clients, codexModes, codexNames, type Cli, type CodexMode, type CodexSource, type ConnectionMode, type Project } from './ipc'
@@ -43,17 +44,29 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
   const pending = useRef(false)
   const disabled = busy || starting
   const client = clients[backend]
+  const projectSummary = useRef<HTMLElement>(null)
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
+    if (selected) {
+      projectSummary.current?.focus({ preventScroll: true })
+      projectSummary.current?.scrollIntoView({ block: 'start' })
+    }
     return () => { mounted.current = false }
   }, [])
   const inline = web && !system
   const codex = inline && backend === 'codex'
   const full = codex && permission === 'full_access'
-  const canStart = !inline || (!!selected && !spent && selected.paths.length === 1 && !selected.pendingTrust.length)
+  const canStart = !inline || (!!selected && !spent && (codex || selected.paths.length === 1) && !selected.pendingTrust.length)
   const canConfirm = canStart && (!full || (fullConfirmed && snapshot.webFeatures?.fullAccess))
   const available = inline || native
+
+  function chooseProject(previousProjectId?: string) {
+    revise()
+    void pickProject((project) => show({
+      name: 'interactive', backend, mode, project, source, codexMode: permission,
+    }), previousProjectId)
+  }
 
   function revise() {
     approve(false)
@@ -86,7 +99,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
       if (!reply.ok) {
         if (mounted.current) setError(reply.error)
       } else if ('sessionId' in reply && reply.sessionId) {
-        if (mounted.current) attach({ sessionId: reply.sessionId, backend, mode, path: selected.path })
+        if (mounted.current) attach({ sessionId: reply.sessionId, backend, mode, paths: selected.paths })
         else void closeTerminal(reply.sessionId)
       } else throw Error()
     } catch {
@@ -108,8 +121,8 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
         {native && <details>
           <summary>终端要求</summary>
           <p>
-            Windows x64 使用系统控制台，Debian 使用 xterm 398-1。
-            系统终端需安装受支持的原版程序。启动失败时不会切换账号或提交单次文本任务。
+            Windows x64 使用系统控制台。支持原版 Codex {codexVersion}、Claude Code 2.1.351 和 OpenCode
+            2.6.1 的本机 .exe，不运行 WSL 或脚本。Linux 请安装受支持的图形终端。启动失败时不会切换账号或提交单次文本任务。
           </p>
         </details>}
       </header>
@@ -125,7 +138,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
               {(Object.keys(clients) as Cli[]).map((key) => (
                 <label key={key}>
                   <input type="radio" name="backend" value={key} checked={backend === key}
-                    onChange={() => { revise(); choose(key); setSystem(false) }} />
+                    onChange={() => { revise(); choose(key) }} />
                   {clients[key].name}
                 </label>
               ))}
@@ -162,7 +175,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
             <p className="mode-info" aria-live="polite">
               {mode === 'login'
                 ? '沿用本机账号和配置。请在终端核对服务商和计费方式，不保证使用订阅额度。'
-                : <>使用独立临时配置，正常退出后清理，不注销日常账号。请在终端填写 {client.protocol} 的完整 HTTPS 地址、模型和密钥。</>}
+                : <>使用独立临时配置，正常退出后清理，不注销日常账号。请在终端填写 {client.protocol} 的完整 HTTPS 地址、模型和密钥。{inline && '即使密钥不回显，输入也会经过当前网页和执行端。'}</>}
             </p>
           </fieldset>
           {codex && <div className="terminal-policy">
@@ -179,18 +192,24 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
                 onChange={(value) => { revise(); setPermission(value as CodexMode) }} />
             </div>
           </div>}
-          {inline && <section className="terminal-project">
-            <button type="button" className="outline" disabled={disabled} onClick={() => {
-              revise()
-              void pickProject((project) => show({ name: 'interactive', backend, mode, project, source, codexMode: permission }))
-            }}>
-              <FolderOpen size={16} />{selected ? '重新选择项目' : '选择项目目录'}
-            </button>
+          {inline && <section className="terminal-project" tabIndex={-1} ref={projectSummary} aria-label="本次项目目录">
+            <div className="row">
+              <button type="button" className="outline" disabled={disabled} onClick={() => chooseProject()}>
+                <FolderOpen size={16} />{selected ? '重新选择项目' : '选择项目目录'}
+              </button>
+              {codex && selected && !spent && (
+                <button type="button" className="text" disabled={disabled} onClick={() => chooseProject(selected.id)}>
+                  添加目录
+                </button>
+              )}
+            </div>
             {selected && !spent && (selected.directoryAccess?.length
               ? <DirectoryAccess project={selected} />
               : <bdi dir="ltr">{projectPaths(selected)}</bdi>)}
             {spent && !starting && <p>此次选择已使用，请重新选择项目。</p>}
-            {selected && selected.paths.length !== 1 && <p role="alert">一次只能打开一个项目，请重新选择。</p>}
+            {selected && !spent && selected.paths.length > 1 && (codex
+              ? <p>第一个目录为工作目录，其余目录作为附加目录授权。</p>
+              : <p role="alert">此工具只能打开一个项目，请重新选择。</p>)}
           </section>}
           <section className="warning">
             项目配置、插件和工具权限可能生效。工作目录不限制文件访问范围。工具可能多次发送项目内容并产生费用，请在终端逐次核对操作。
@@ -198,7 +217,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
           {full && <label className="check warning">
             <input type="checkbox" required disabled={disabled || !canStart} checked={fullConfirmed}
               onChange={(e) => { approve(false); confirmFull(e.target.checked) }} />
-            我确认使用 Full Access，允许本次 Codex 访问项目外文件和网络，取消文件及网络沙箱限制。
+            我确认使用 Full Access，允许本次 Codex 访问项目外文件和网络，取消文件及网络沙箱限制和操作审批。
           </label>}
           <label className="check">
             <input type="checkbox" required disabled={disabled || !canConfirm}

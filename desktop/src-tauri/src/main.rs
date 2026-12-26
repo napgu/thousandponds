@@ -90,7 +90,7 @@ fn dispatch<R: tauri::Runtime>(app: &AppHandle<R>, host: &Desktop, request: Valu
     if !policy::allows(&request, true) {
         return json!({"ok":false,"error":"网页端不支持此操作或参数。"});
     }
-    if policy::full_access(&request) {
+    if let Some(message) = policy::local_confirmation(&request) {
         static PENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let Ok(_guard) = PENDING.try_lock() else {
             return json!({"ok":false,"error":"请先完成上一次本机确认。"});
@@ -98,7 +98,7 @@ fn dispatch<R: tauri::Runtime>(app: &AppHandle<R>, host: &Desktop, request: Valu
         let start = std::time::Instant::now();
         let approved = app
             .dialog()
-            .message(policy::FULL_ACCESS_WARNING)
+            .message(message)
             .title("千潭阁 · 本机确认")
             .buttons(MessageDialogButtons::OkCancelCustom(
                 "允许本次使用".into(),
@@ -106,7 +106,7 @@ fn dispatch<R: tauri::Runtime>(app: &AppHandle<R>, host: &Desktop, request: Valu
             ))
             .blocking_show();
         if !approved || start.elapsed().as_secs() >= 50 {
-            return json!({"ok":false,"error":"本机已取消或确认超时，未提交任务。"});
+            return json!({"ok":false,"error":"本机已取消或确认超时，未执行本次操作。"});
         }
     }
     #[cfg(target_os = "linux")]

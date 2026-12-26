@@ -1,6 +1,6 @@
 import type { Cli, CodexMode, CodexSource, ConnectionMode, ID } from './ipc'
 
-export type TerminalSession = { sessionId: ID; backend: Cli; mode: ConnectionMode; path: string }
+export type TerminalSession = { sessionId: ID; backend: Cli; mode: ConnectionMode; paths: string[] }
 type TerminalSize = { cols: number; rows: number }
 
 export type TerminalRequest =
@@ -20,7 +20,8 @@ export type TerminalRequest =
   | { op: 'terminal_close'; sessionId: ID }
 
 // PTY chunks may split any UTF-8 character or escape sequence. Transport raw
-// bytes as standard base64. The ordinary write receipt covers other mutations.
+// bytes as standard base64. Write, resize and close acknowledge only ok:true.
 export type TerminalReply =
+  | { ok: true }
   | { ok: true; sessionId: ID }
   | { ok: true; data: string; nextCursor: number; exited: boolean; truncated?: boolean }

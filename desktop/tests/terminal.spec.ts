@@ -38,8 +38,13 @@ async function fixture(page: Page, supported = true) {
     if (command.op === 'snapshot') return success({ snapshot })
     calls.push(command)
     switch (command.op) {
-      case 'pick_project':
-        return success({ project: { id: 'picked', path, paths: [path], pendingTrust: control.trusted ? [] : [path] } })
+      case 'pick_project': {
+        const paths = command.previousProjectId ? [path, '/临时项目/项目二'] : [path]
+        return success({ project: {
+          id: command.previousProjectId ? 'combined' : 'picked', path, paths, pendingTrust: control.trusted ? [] : [path],
+          directoryAccess: paths.map(path => ({ path, enter: true, list: null, create: false })),
+        } })
+      }
       case 'confirm_project_trust':
         control.trusted = true
         return success({ id: 'picked' })
@@ -55,11 +60,11 @@ async function fixture(page: Page, supported = true) {
       }
       case 'terminal_write':
         if (control.loseInput) return route.abort()
-        return success({ id: null })
+        return success({})
       case 'terminal_resize':
-        return success({ id: null })
+        return success({})
       case 'terminal_close':
-        return success({ id: null })
+        return success({})
       default:
         return route.fulfill({ status: 403, json: { ok: false, error: '不支持此操作。' } })
     }
@@ -85,6 +90,8 @@ test('网页终端核对目录，呈现审批样例，支持中文按键、调�
   await dialog.getByRole('button', { name: '选择项目目录' }).click()
   await dialog.getByRole('button', { name: '信任目录' }).click()
   await expect(dialog.getByRole('radio', { name: 'Claude Code' })).toBeChecked()
+  await expect(dialog.getByLabel('本次项目目录')).toBeFocused()
+  await expect(dialog.getByLabel('系统权限预检')).toContainText('进入 允许 · 列出 未知 · 创建 拒绝')
   await expect(dialog.getByRole('radio', { name: '独立 API' })).toBeChecked()
   await expect(dialog.getByRole('checkbox')).not.toBeChecked()
   await dialog.getByRole('checkbox').check()
@@ -101,9 +108,25 @@ test('网页终端核对目录，呈现审批样例，支持中文按键、调�
   await expect(box).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
-  await page.keyboard.insertText('检查项目')
+  await expect.poll(input).toBe('\x1b[B\r')
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Input.imeSetComposition', { text: 'jiancha', selectionStart: 7, selectionEnd: 7 })
+  await expect(dialog.locator('.composition-view')).toContainText('jiancha')
+  expect(input()).toBe('\x1b[B\r')
+  await cdp.send('Input.insertText', { text: '检查项目' })
+  await cdp.detach()
+  await expect.poll(input).toBe('\x1b[B\r检查项目')
   await page.keyboard.press('Escape')
   await expect.poll(input).toBe('\x1b[B\r检查项目\x1b')
+  await box.evaluate(node => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', 'yes\n')
+    node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  await expect(dialog.getByRole('alert')).toContainText('已拦截')
+  expect(input()).toBe('\x1b[B\r检查项目\x1b')
+  await dialog.getByRole('button', { name: '知道了' }).click()
+  await box.focus()
   await page.keyboard.press('F6')
   await expect(dialog.getByLabel('读屏模式')).toBeFocused()
   await page.setViewportSize({ width: 375, height: 667 })
@@ -160,6 +183,8 @@ test('终端 Full Access 要二次确认，切换 CLI 重置授权，页面离�
   control.trusted = true
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: '选择项目目录' }).click()
+  await dialog.getByRole('button', { name: '添加目录' }).click()
+  await expect(dialog.getByLabel('系统权限预检')).toContainText('项目二')
   await expect(dialog.getByRole('checkbox')).toBeEnabled()
   const confirm = dialog.getByRole('checkbox', { name: /有权使用/ })
   await confirm.check()
@@ -172,6 +197,8 @@ test('终端 Full Access 要二次确认，切换 CLI 重置授权，页面离�
   await confirm.check()
   await dialog.getByRole('radio', { name: 'Claude Code' }).check()
   await expect(confirm).not.toBeChecked()
+  await expect(confirm).toBeDisabled()
+  await expect(dialog.getByRole('alert')).toContainText('只能打开一个项目')
   await dialog.getByRole('radio', { name: 'Codex', exact: true }).check()
   await expect(full).not.toBeChecked()
   await full.check()
@@ -179,11 +206,13 @@ test('终端 Full Access 要二次确认，切换 CLI 重置授权，页面离�
   await dialog.getByRole('button', { name: '打开网页终端' }).click()
   await expect(dialog.locator('.xterm-rows')).toContainText('等待审批')
   expect(calls.find(c => c.op === 'terminal_open')).toMatchObject({
-    backend: 'codex', source: 'bundled', codexMode: 'full_access', fullAccessConfirmed: true,
+    backend: 'codex', source: 'bundled', projectId: 'combined', codexMode: 'full_access', fullAccessConfirmed: true,
   })
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
   await expect.poll(() => calls.filter(c => c.op === 'terminal_close').length).toBe(1)
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused()
+  await dialog.getByRole('button', { name: '确认结束' }).click()
   await expect(dialog).toHaveCount(0)
   expect(calls.filter(c => c.op === 'terminal_close')).toHaveLength(1)
   expect(errors).toEqual([])

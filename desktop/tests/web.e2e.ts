@@ -127,10 +127,19 @@ async function login(page: Page, url: URL) {
   expect(!!token).toBe(true)
   expect(page.url()).toBe(url.origin + '/')
   expect(await page.evaluate(() => '__TAURI_INTERNALS__' in window)).toBe(false)
-  return (data: object, headers: Record<string, string> = {}) =>
-    page.request.post(url.origin + '/api/v1/commands', {
-      data, headers: { Origin: url.origin, Authorization: 'Bearer ' + token, ...headers },
-    })
+  return async (data: object, headers: Record<string, string> = {}) => {
+    const op = 'op' in data && typeof data.op === 'string' && /^[a-z_]+$/.test(data.op) ? data.op : 'unknown'
+    const project = op === 'import_environment_project' || op === 'export_environment_project'
+    try {
+      return await page.request.post(url.origin + '/api/v1/commands', {
+        data, headers: { Origin: url.origin, Authorization: 'Bearer ' + token, ...headers },
+        ...(project && { timeout: 60_000 }),
+      })
+    } catch {
+      // Playwright's default exception includes the Authorization header.
+      throw Error('本机测试请求未收到响应 · ' + op)
+    }
+  }
 }
 
 async function create(page: Page) {

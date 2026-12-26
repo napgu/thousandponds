@@ -1460,11 +1460,7 @@ mod tests {
     #[test]
     fn selecting_a_parent_does_not_expose_runtime_profiles_to_project_tools() {
         let (_temp, path, root) = project();
-        for name in [
-            "com.water555.thousandponds",
-            #[cfg(unix)]
-            "thousandponds-tui-example",
-        ] {
+        let check = |name: &str| {
             let profile = path.join(name);
             fs::create_dir(&profile).unwrap();
             let file = format!("{name}/config.json");
@@ -1475,7 +1471,10 @@ mod tests {
             let dest = tempfile::tempdir().unwrap();
             root.snapshot(dest.path()).unwrap();
             assert!(!dest.path().join(name).exists());
-        }
+        };
+        check("com.water555.thousandponds");
+        #[cfg(unix)]
+        check("thousandponds-tui-example");
     }
 
     #[test]

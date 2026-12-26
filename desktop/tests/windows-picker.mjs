@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect } from '@playwright/test'
 import { openBrowser, selectFolder } from './windows-browser.mjs'
@@ -16,13 +16,24 @@ if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
 }
 
 const run = promisify(execFile)
-const exe = join(import.meta.dirname, '../../target/debug/thousandponds.exe')
+const installed = process.argv[2] === '--installed'
+if (process.argv.length !== (installed ? 3 : 2)) throw Error('Unexpected picker test arguments')
+const name = basename(process.env.USERPROFILE)
+if (installed && (!/^PondWeb[0-9a-f]{10}$/.test(name) ||
+    join(import.meta.dirname, '../..') !== join(process.env.SystemDrive + '\\', name) ||
+    process.env.LOCALAPPDATA !== join(process.env.USERPROFILE, 'AppData/Local'))) {
+  throw Error('Expected the staged picker in a disposable standard user profile')
+}
+const exe = installed
+  ? join(process.env.LOCALAPPDATA, '千潭阁/thousandponds.exe')
+  : join(import.meta.dirname, '../../target/debug/thousandponds.exe')
+if (!existsSync(exe)) throw Error('Missing test launcher')
 const docs = join(process.env.USERPROFILE, 'Documents')
 await mkdir(docs, { recursive: true })
 const root = await mkdtemp(join(docs, 'ponds-picker-'))
-const plain = join(root, 'Plain folder')
-const repo = join(root, 'Git project')
-const child = join(plain, 'Nested project')
+const plain = join(root, '普通 目录')
+const repo = join(root, 'Git 项目')
+const child = join(plain, '历史 子目录')
 let app, browser, page
 
 async function launch() {
@@ -39,7 +50,8 @@ async function launch() {
     stdio: 'inherit',
   })
   await once(app, 'spawn')
-  const session = await openBrowser(port)
+  // Use the launcher's actual copy action with an isolated Chrome/Edge profile.
+  const session = await openBrowser(port, installed)
   browser = session.browser
   page = session.page
 }
@@ -113,6 +125,7 @@ try {
   await launch()
   await page.getByRole('region', { name: '我的水系' }).getByRole('button', { name: '选择验收' }).click()
   await pick('选择项目', child)
+  await pick('添加目录', repo, null, `@1  ${child}\n@2  ${repo}`)
   await button('移除项目').click()
   await button('全局设置').click()
   const trusted = page.getByRole('region', { name: '已信任的项目目录' })

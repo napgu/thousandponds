@@ -17,6 +17,7 @@ on:
       - scripts/package_local.py
       - scripts/test_appimage_ime.sh
       - scripts/windows_smoke.ps1
+      - scripts/windows_standard_smoke.ps1
       - scripts/windows_picker.ps1
       - scripts/windows_api_confirmation.ps1
 permissions:
@@ -155,6 +156,7 @@ jobs:
             fcitx5-pinyin fcitx5-module-xorg fcitx5-module-pinyinhelper libime-data-language-model ibus ibus-libpinyin
           sudo locale-gen zh_CN.UTF-8
       - name: Build an unsigned launcher package without publishing
+        id: build_installer
         if: matrix.package != 'local'
         working-directory: desktop
         run: npm run tauri build -- --bundles ${{ matrix.package }} -- --locked
@@ -182,3 +184,11 @@ jobs:
           $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.water555.thousandponds'
           Rename-Item -LiteralPath (Join-Path $root 'local-v1') -NewName 'ordinary-smoke-v1'
           ./scripts/windows_update_smoke.ps1 -ConfirmDisposable
+      - name: Install and open the NSIS package as a fresh standard user and reconfirm trust after restart
+        if: ${{ !cancelled() && matrix.package == 'nsis' && steps.build_installer.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $packages = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          if ($packages.Count -ne 1) { throw 'Expected one unsigned test installer' }
+          ./scripts/windows_standard_smoke.ps1 -Installer $packages[0].FullName -ConfirmDisposable

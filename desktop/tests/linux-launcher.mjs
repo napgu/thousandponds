@@ -12,7 +12,7 @@ async function focus(title, pid) {
   let id
   await expect.poll(() => {
     try {
-      id = xdo('search', '--onlyvisible', ...(pid ? ['--pid', pid] : []), '--name', '^' + title + '$')
+      id = xdo('search', '--onlyvisible', '--all', ...(pid ? ['--pid', pid] : []), '--name', '^' + title + '$')
       if (!/^\d+$/.test(id)) return false
       xdo('windowfocus', '--sync', id)
       return true
@@ -21,17 +21,43 @@ async function focus(title, pid) {
   return id
 }
 
+// WebKit may still be painting when the window becomes visible. A successful
+// copy in this private X server proves the button is interactive. Discard
+// the copied link and activate Open exactly once to obtain a fresh ticket.
+async function activateLauncher() {
+  const win = await focus('千潭阁')
+  const check = `
+import ctypes as c, re
+gtk = c.CDLL("libgtk-3.so.0")
+gtk.gtk_init(None, None)
+gtk.gtk_clipboard_get.restype = gtk.gdk_atom_intern_static_string.restype = c.c_void_p
+gtk.gtk_clipboard_wait_for_text.restype = c.c_char_p
+atom = gtk.gdk_atom_intern_static_string(b"CLIPBOARD")
+clip = gtk.gtk_clipboard_get(c.c_void_p(atom))
+text = gtk.gtk_clipboard_wait_for_text(c.c_void_p(clip)) or b""
+if not re.fullmatch(rb"http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}/#ticket=[a-f0-9]{64}", text):
+    raise SystemExit(1)
+`
+  await expect.poll(async () => {
+    xdo('windowfocus', '--sync', win)
+    keys('ctrl+c')
+    await delay(800)
+    try {
+      execFileSync('python3', ['-IB', '-c', check], { timeout: 5000, stdio: 'ignore' })
+      return true
+    } catch { return false }
+  }, { message: 'The launcher did not copy a local link', timeout: 30_000 }).toBe(true)
+  keys('Return')
+  return xdo('getwindowpid', win)
+}
+
 export async function launch(program) {
   if (process.platform !== 'linux' || process.env.PONDS_LAUNCHER_TEST !== '1' ||
       process.env.XDG_DATA_HOME !== join(process.env.HOME, 'data')) throw Error('Disposable desktop required')
   const app = spawn(program, [], { stdio: 'ignore' })
   app.unref()
-  const win = await focus('千潭阁')
-  const pid = xdo('getwindowpid', win)
+  const pid = await activateLauncher()
   const profile = join(process.env.HOME, 'browser/DevToolsActivePort')
-  // Wait for WebKit to focus the only button, then activate it from the keyboard.
-  await delay(1500)
-  keys('Return')
   let port
   await expect.poll(() => {
     try { port = Number(readFileSync(profile, 'utf8').split('\n')[0]) } catch { return false }
@@ -51,12 +77,19 @@ export async function launch(program) {
     await page.bringToFront()
     await page.evaluate(value => navigator.clipboard.writeText(value), path)
     await page.getByRole('button', { name: action, exact: true }).click()
-    await focus('选择本次使用的项目目录（可多选）', pid)
+    const chooser = await focus('选择本次使用的项目目录（可多选）', pid)
+    // Recent has no selected folder. Start in the isolated home instead.
+    keys('alt+Home')
+    await delay(500)
     keys('ctrl+l')
     await delay(350)
     keys('ctrl+v')
     await delay(600)
     keys('Return')
+    // GTK may first complete the typed path with a trailing slash. Only
+    // finish navigating while the same chooser still owns keyboard focus.
+    await delay(700)
+    if (xdo('getwindowfocus', '-f') === chooser) keys('Return')
     const trust = page.getByRole('dialog', { name: '信任项目目录？' })
     await expect(trust.getByRole('list', { name: '待信任的实际目录' }).locator('bdi')).toHaveText([path], { timeout: 15_000 })
     await trust.getByRole('button', { name: '信任目录' }).click()
@@ -80,9 +113,7 @@ export async function launch(program) {
 export async function reopen(page) {
   const context = page.context()
   const previous = new Set(context.pages())
-  await focus('千潭阁')
-  await delay(1500)
-  keys('Return')
+  await activateLauncher()
   let fresh
   await expect.poll(() => {
     fresh = context.pages().find(tab => !previous.has(tab) && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(tab.url()))

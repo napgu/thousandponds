@@ -53,6 +53,9 @@ def exercise(program, home, upstream):
     env = desktop_env(home)
     env["CODEX_HOME"] = str(config)
     subprocess.run(["git", "init", "--quiet", second], env=env, check=True)
+    # Multiple entries avoid GTK completing a lone .git subfolder.
+    (second / 'src').mkdir()
+    (second / 'tests').mkdir()
     request = json.dumps(dict(program=str(program), first=str(first), second=str(second),
                               prompts=fixture.PROMPTS, replies=fixture.REPLIES, version=fixture.VERSION))
     driver = ROOT / "desktop/tests/native-pty.mjs"

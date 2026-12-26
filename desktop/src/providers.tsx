@@ -1,4 +1,4 @@
-import { browser, dispatch } from './transport'
+import { dispatch } from './transport'
 import { ArrowLeft, Link2, LockKeyhole, Pencil, Plus, RefreshCw, Server, Star, Trash2 } from 'lucide-react'
 import { useRef, useState, type FormEvent } from 'react'
 import { codexNames, protocols, type Binding, type Command, type Protocol, type Provider, type Service } from './ipc'
@@ -6,14 +6,14 @@ import { Empty, PageTitle } from './shared'
 import { Select } from './select'
 import { useApp } from './state'
 
-const noKeychain = '无法使用系统凭证库。Linux 用户请前往「全局设置」→「运行设置」检查凭证库。'
+const noKeychain = '无法使用系统凭证库。请前往「全局设置」→「运行设置」检查凭证库。Linux 需安装 libsecret-tools 并解锁当前用户的 Secret Service。'
 
 function LegacyConnectNotice({ provider }: { provider: Provider }) {
   // preview.9 did not distinguish Connect from manually configured providers.
   if (provider.protocol !== 'openai' || provider.url !== 'https://codex.water555.com/v1/responses') return null
   return (
     <p className="warning">
-      若此项来自 preview.9 的「一键接入百川阁」，请在{browser && '原桌面版的'}供应商设置中重新授权，用新名称保存后手动切换助手和默认供应商。
+      若此项来自 preview.9 的「一键接入百川阁」，请在供应商设置中重新授权，用新名称保存后手动切换助手和默认供应商。
       千潭阁不会自动将旧密钥转发到 ai.water555.com。
     </p>
   )
@@ -50,41 +50,35 @@ function ProviderCard({ provider }: { provider: Provider }) {
         </dd>
       </dl>
       <LegacyConnectNotice provider={provider} />
-      {(!browser || !isDefault) && (
-        <div className="row actions">
-          {!isDefault && (
-            <button
-              className="text"
-              disabled={busy}
-              onClick={() => void write({ op: 'set_default_provider', id }, '已更新默认供应商')}
-            >
-              <Star size={15} />设为默认供应商
-            </button>
-          )}
-          {!browser && (
-            <>
-              <button className="text push" onClick={() => show({ name: 'provider', id })}>
-                <Pencil size={15} />编辑
-              </button>
-              <button
-                className="text red"
-                disabled={busy || !!owners.length}
-                title={owners.length ? '请先为使用此供应商的助手切换或解除绑定' : undefined}
-                onClick={() => show({
-                  name: 'confirm',
-                  title: '删除供应商',
-                  label: '确认删除',
-                  detail: `将移除「${name}」的模型列表和 API Key。历史任务仍可查看。${fallback ? '其余供应商中最早添加的一位将成为默认供应商。' : ''}`,
-                  command: { op: 'delete_provider', id },
-                  danger: true,
-                })}
-              >
-                <Trash2 size={15} />删除
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      <div className="row actions">
+        {!isDefault && (
+          <button
+            className="text"
+            disabled={busy}
+            onClick={() => void write({ op: 'set_default_provider', id }, '已更新默认供应商')}
+          >
+            <Star size={15} />设为默认供应商
+          </button>
+        )}
+        <button className="text push" onClick={() => show({ name: 'provider', id })}>
+          <Pencil size={15} />编辑
+        </button>
+        <button
+          className="text red"
+          disabled={busy || !!owners.length}
+          title={owners.length ? '请先为使用此供应商的助手切换或解除绑定' : undefined}
+          onClick={() => show({
+            name: 'confirm',
+            title: '删除供应商',
+            label: '确认删除',
+            detail: `将移除「${name}」的模型列表和 API Key。历史任务仍可查看。${fallback ? '其余供应商中最早添加的一位将成为默认供应商。' : ''}`,
+            command: { op: 'delete_provider', id },
+            danger: true,
+          })}
+        >
+          <Trash2 size={15} />删除
+        </button>
+      </div>
     </article>
   )
 }
@@ -97,24 +91,14 @@ export function ProviderPage() {
         <ArrowLeft size={15} />返回全局设置
       </button>
       <PageTitle title="供应商设置" subtitle="新助手预选默认供应商的默认模型。修改默认项不会改变已有助手的选择。">
-        {!browser && (
-          <>
-            <button className="outline" disabled={busy || !keychainSupported} onClick={() => show({ name: 'connect' })}>
-              <Link2 size={16} />一键接入百川阁
-            </button>
-            <button className="primary" onClick={() => show({ name: 'provider' })}>
-              <Plus size={16} />添加供应商
-            </button>
-          </>
-        )}
+        <button className="outline" disabled={busy || !keychainSupported} onClick={() => show({ name: 'connect' })}>
+          <Link2 size={16} />一键接入百川阁
+        </button>
+        <button className="primary" onClick={() => show({ name: 'provider' })}>
+          <Plus size={16} />添加供应商
+        </button>
       </PageTitle>
-      {browser ? (
-        <p className="box">
-          网页可选择已有供应商、绑定模型和更改默认项。新增供应商请先停止本地执行端，再运行
-          <code>thousandponds-executor --add-provider</code>，按终端提示输入密钥。
-          编辑、删除或一键接入百川阁请在停止执行端后使用原桌面版。
-        </p>
-      ) : !keychainSupported && <p className="warning">{noKeychain}</p>}
+      {!keychainSupported && <p className="warning">{noKeychain}</p>}
       {providers.length ? (
         <div className="provider-list">
           {providers.map((provider) => <ProviderCard key={provider.id} provider={provider} />)}
@@ -122,9 +106,7 @@ export function ProviderPage() {
       ) : (
         <div className="panel">
           <Empty text="还没有供应商。添加首个供应商后，即可在各个水系中为助手选择模型。">
-            {browser
-              ? <p>需可用的系统凭证库。Linux 还需安装 libsecret-tools 并解锁当前会话的 Secret Service。</p>
-              : <p>可通过百川阁接入，也可手动填写服务地址与模型。</p>}
+            <p>可通过百川阁接入，也可手动填写服务地址与模型。</p>
           </Empty>
         </div>
       )}
@@ -357,7 +339,7 @@ export function ProviderChoice({ binding, setBinding, provider, valid }: ReturnT
   if (!provider || !binding) {
     return (
       <div className="box">
-        <p>请{browser ? '在本机执行端' : '在全局'}添加供应商，之后即可为助手选择模型。</p>
+        <p>请先在全局设置中添加供应商，之后即可为助手选择模型。</p>
         <button type="button" className="text" onClick={() => go({ name: 'providers' })}>前往供应商设置</button>
       </div>
     )

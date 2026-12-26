@@ -1,0 +1,190 @@
+import { test, expect, type Page } from '@playwright/test'
+import type { Command, Snapshot } from '../src/ipc'
+
+// Real Chromium and xterm.js, simulated HTTP replies. No project, credential,
+// model service, terminal process or native picker is accessed by these tests.
+async function fixture(page: Page, supported = true) {
+  const path = '/临时项目/项目一'
+  const output = Buffer.from('\x1b[32m等待审批\x1b[0m\r\n允许修改示例文件？\r\n1. 允许   2. 拒绝\r\n' +
+    '\x1b]8;;https://example.invalid\x07链接文字\x1b]8;;\x07\x1b]52;c;SGVsbG8=\x07')
+  const snapshot: Snapshot = {
+    codexSource: 'bundled', codexProcesses: [], trustedProjects: [], providers: [], assistants: [],
+    services: [], sessions: [], tasks: [], memories: [], events: [], workerRunning: true,
+    autostart: null, keychainSupported: false, cliTextSupported: false,
+    webFeatures: { installed: false, nativeTerminal: false, terminal: supported, fullAccess: true, projectPicker: true },
+  }
+  const calls: Command[] = []
+  const errors: string[] = []
+  const control = { failRead: false, loseInput: false, truncate: false, ended: false, trusted: false }
+  const input = () => calls.flatMap(c => c.op === 'terminal_write' ? [Buffer.from(c.data, 'base64').toString()] : []).join('')
+  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', msg => {
+    if (/content security policy/i.test(msg.text())) errors.push(msg.text())
+  })
+  await page.route('**/', async (route) => {
+    const response = await route.fetch()
+    const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-abcdef123456'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'"
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), 'content-security-policy': csp },
+      body: (await response.text()).replace('<script ', '<script nonce="abcdef123456" '),
+    })
+  })
+  await page.route('**/api/v1/session', route => route.fulfill({ json: { token: 'synthetic' } }))
+  await page.route('**/api/v1/commands', async (route) => {
+    const command: Command = route.request().postDataJSON()
+    expect(route.request().headers().authorization).toBe('Bearer synthetic')
+    const success = (value: object) => route.fulfill({ json: { ok: true, ...value } })
+    if (command.op === 'snapshot') return success({ snapshot })
+    calls.push(command)
+    switch (command.op) {
+      case 'pick_project':
+        return success({ project: { id: 'picked', path, paths: [path], pendingTrust: control.trusted ? [] : [path] } })
+      case 'confirm_project_trust':
+        control.trusted = true
+        return success({ id: 'picked' })
+      case 'terminal_open':
+        return success({ sessionId: 'active' })
+      case 'terminal_read': {
+        if (control.failRead) return route.abort()
+        const cursor = command.cursor === 0 ? 6 : output.length // Split inside the first Chinese character.
+        const data = output.subarray(command.cursor, cursor).toString('base64')
+        const truncated = control.truncate
+        control.truncate = false
+        return success({ nextCursor: cursor, data, truncated, exited: control.ended })
+      }
+      case 'terminal_write':
+        if (control.loseInput) return route.abort()
+        return success({ id: null })
+      case 'terminal_resize':
+        return success({ id: null })
+      case 'terminal_close':
+        return success({ id: null })
+      default:
+        return route.fulfill({ status: 403, json: { ok: false, error: '不支持此操作。' } })
+    }
+  })
+  await page.goto('/#ticket=fixture')
+  await page.getByRole('button', { name: '交互式 CLI' }).click()
+  return { calls, errors, control, input }
+}
+
+test('网页终端按能力开放，旧版不将网页操作降级为系统命令', async ({ page }) => {
+  const { calls } = await fixture(page, false)
+  await expect(page.getByRole('dialog')).toContainText('当前执行端不支持交互式 CLI')
+  await expect(page.getByRole('radio')).toHaveCount(0)
+  expect(calls).toEqual([])
+})
+
+test('网页终端核对目录，呈现审批样例，支持中文按键、调整大小和会话清理', async ({ page }) => {
+  const { calls, input, errors, control } = await fixture(page)
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: 'Claude Code' }).check()
+  await dialog.getByRole('radio', { name: '独立 API' }).check()
+  await expect(dialog.getByRole('checkbox')).toBeDisabled()
+  await dialog.getByRole('button', { name: '选择项目目录' }).click()
+  await dialog.getByRole('button', { name: '信任目录' }).click()
+  await expect(dialog.getByRole('radio', { name: 'Claude Code' })).toBeChecked()
+  await expect(dialog.getByRole('radio', { name: '独立 API' })).toBeChecked()
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked()
+  await dialog.getByRole('checkbox').check()
+  await dialog.getByRole('button', { name: '打开网页终端' }).click()
+  await expect(dialog.locator('.xterm-rows')).toContainText('等待审批')
+  await expect(dialog.locator('.xterm-rows')).toContainText('允许修改示例文件？')
+  await expect(dialog.locator('a')).toHaveCount(0)
+  expect(calls.slice(0, 3)).toEqual([
+    { op: 'pick_project' }, { op: 'confirm_project_trust', projectId: 'picked' },
+    { op: 'terminal_open', backend: 'claude', mode: 'api', source: 'local', projectId: 'picked', authorized: true, cols: 80, rows: 24 },
+  ])
+  expect(input()).toBe('')
+  const box = page.getByLabel('原版终端输入')
+  await expect(box).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('检查项目')
+  await page.keyboard.press('Escape')
+  await expect.poll(input).toBe('\x1b[B\r检查项目\x1b')
+  await page.keyboard.press('F6')
+  await expect(dialog.getByLabel('读屏模式')).toBeFocused()
+  await page.setViewportSize({ width: 375, height: 667 })
+  await expect.poll(() => calls.filter(c => c.op === 'terminal_resize').length).toBeGreaterThan(1)
+  expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+  expect(calls.filter(c => c.op === 'terminal_open')).toHaveLength(1)
+  expect(calls.filter(c => c.op === 'terminal_close')).toHaveLength(0)
+  control.ended = true
+  await expect(dialog.getByRole('status')).toContainText('已结束')
+  await expect(box).toHaveAttribute('readonly')
+  await dialog.getByRole('button', { name: '完成' }).click()
+  await expect.poll(() => calls.filter(c => c.op === 'terminal_close')).toEqual([{ op: 'terminal_close', sessionId: 'active' }])
+  expect(errors).toEqual([])
+})
+
+test('网页终端只重试读取，丢失写回执需恢复输入，结束需明确确认', async ({ page }) => {
+  const { calls, errors, input, control } = await fixture(page)
+  control.trusted = true
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: '选择项目目录' }).click()
+  await dialog.getByRole('checkbox').check()
+  await dialog.getByRole('button', { name: '打开网页终端' }).click()
+  await expect(dialog.locator('.xterm-rows')).toContainText('等待审批')
+  const box = page.getByLabel('原版终端输入')
+  expect(calls.find(c => c.op === 'terminal_open')).toMatchObject({
+    backend: 'codex', source: 'bundled', mode: 'login', codexMode: 'auto_review',
+  })
+  control.failRead = true
+  await expect(dialog.getByRole('status')).toContainText('连接中断')
+  await expect(box).toHaveAttribute('readonly')
+  control.failRead = false
+  await expect(dialog.getByRole('status')).toContainText('已连接')
+  control.loseInput = true
+  await box.press('Enter')
+  await expect(dialog.getByRole('alert')).toContainText('停止发送')
+  expect(input()).toBe('\r')
+  control.loseInput = false
+  await box.press('Enter')
+  await dialog.getByRole('button', { name: '恢复输入' }).click()
+  await box.press('n')
+  await expect.poll(input).toBe('\rn')
+  control.truncate = true
+  await expect(dialog.getByRole('alert')).toContainText('超出缓存')
+  await dialog.getByRole('button', { name: '结束终端' }).click()
+  expect(calls.filter(c => c.op === 'terminal_close')).toHaveLength(0)
+  await dialog.getByRole('button', { name: '确认结束' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls.filter(c => c.op === 'terminal_close')).toEqual([{ op: 'terminal_close', sessionId: 'active' }])
+  expect(errors).toEqual([])
+})
+
+test('终端 Full Access 要二次确认，切换 CLI 重置授权，页面离开时仅关闭一次', async ({ page }) => {
+  const { calls, control, errors } = await fixture(page)
+  control.trusted = true
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: '选择项目目录' }).click()
+  await expect(dialog.getByRole('checkbox')).toBeEnabled()
+  const confirm = dialog.getByRole('checkbox', { name: /有权使用/ })
+  await confirm.check()
+  await dialog.getByRole('combobox', { name: '终端审批模式' }).click()
+  await page.getByRole('option', { name: 'Full Access' }).click()
+  await expect(confirm).not.toBeChecked()
+  await expect(confirm).toBeDisabled()
+  const full = dialog.getByRole('checkbox', { name: /我确认使用 Full Access/ })
+  await full.check()
+  await confirm.check()
+  await dialog.getByRole('radio', { name: 'Claude Code' }).check()
+  await expect(confirm).not.toBeChecked()
+  await dialog.getByRole('radio', { name: 'Codex', exact: true }).check()
+  await expect(full).not.toBeChecked()
+  await full.check()
+  await confirm.check()
+  await dialog.getByRole('button', { name: '打开网页终端' }).click()
+  await expect(dialog.locator('.xterm-rows')).toContainText('等待审批')
+  expect(calls.find(c => c.op === 'terminal_open')).toMatchObject({
+    backend: 'codex', source: 'bundled', codexMode: 'full_access', fullAccessConfirmed: true,
+  })
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')))
+  await expect.poll(() => calls.filter(c => c.op === 'terminal_close').length).toBe(1)
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls.filter(c => c.op === 'terminal_close')).toHaveLength(1)
+  expect(errors).toEqual([])
+})

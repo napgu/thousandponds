@@ -1,10 +1,13 @@
 """Guest project checks using only an ephemeral filesystem, with no host privileges."""
 import importlib.util
+import io
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("guest_agent", Path(__file__).with_name("agent.py"))
 agent = importlib.util.module_from_spec(spec)
@@ -13,6 +16,71 @@ spec.loader.exec_module(agent)
 
 def item(path="src/data.py", content=""):
     return {"path": path, "content": content}
+
+
+class Startup(unittest.TestCase):
+    nonce = b"0123456789abcdef" * 2
+    option = b"pond.pipe_nonce=" + nonce
+    greeting = b"POND-PIPE-1\n"
+
+    def boot(self, cmdline, payload, expected):
+        guest, host = socket.socketpair()
+        with guest, host, host.makefile("rb") as reply:
+            guest.settimeout(2)
+            host.settimeout(2)
+            port = Mock()
+            port.open.return_value = guest.makefile("rwb", buffering=0)
+            host.sendall(payload)
+            host.shutdown(socket.SHUT_WR)
+            with patch.object(agent, "PORT", port), patch.object(Path, "read_bytes", return_value=cmdline), \
+                    patch.object(agent, "prepare") as prepare:
+                agent.main()
+                self.assertEqual(prepare.call_count, int(expected))
+            guest.shutdown(socket.SHUT_WR)
+            return reply.read()
+
+    def test_wrong_or_missing_line_never_reaches_disk_setup(self):
+        line = self.nonce + b"\n"
+        for payload in (b"", b"\n", self.nonce, self.nonce + b"\r\n", b"0" * 32 + b"\n",
+                        line.upper(), b"\xff" * 32 + b"\n", b"x" * 80, b"wrong\n" + line):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.boot(self.option, payload, False), self.greeting)
+
+    def test_bad_or_duplicate_kernel_parameter_fails_closed(self):
+        for option in (b"pond.pipe_nonce", b"pond.pipe_nonce=", self.option[:-1], self.option + b"0",
+                       b"pond.pipe_nonce=" + self.nonce.upper(), self.option + b" " + self.option):
+            with self.subTest(option=option):
+                self.assertEqual(self.boot(option, self.nonce + b"\n", False), b"")
+
+    def test_prompt_is_flushed_before_bounded_read(self):
+        sink, reader = io.BytesIO(), Mock()
+        with io.BufferedWriter(sink) as port:
+            def answer(limit):
+                self.assertEqual(sink.getvalue(), self.greeting)
+                self.assertEqual(limit, 34)
+                return self.nonce + b"\n"
+            reader.readline.side_effect = answer
+            self.assertTrue(agent.pipe_authenticated(reader, port, self.option))
+            reader.readline.assert_called_once()
+
+    def test_valid_nonce_and_linux_stdio_preserve_first_request(self):
+        command = b'{"op":"alive","session":"absent","id":1}\n'
+        ready = b'{"ready":true,"protocol":1}\n'
+        linux = self.boot(b"pond.fresh=0", command, True)
+        self.assertTrue(linux.startswith(ready + b'{"id":1,'))
+        windows = self.boot(b"pond.fresh=0 " + self.option, self.nonce + b"\n" + command, True)
+        self.assertEqual(windows, self.greeting + linux)
+
+    def test_close_only_forgets_successfully_cleaned_sessions(self):
+        session = Mock()
+        session.close.side_effect = [OSError("busy"), None]
+        sessions = {"example": session}
+        req = {"op": "close", "session": "example"}
+        with self.assertRaises(OSError):
+            agent.dispatch(req, sessions)
+        self.assertIs(sessions["example"], session)
+        self.assertIsNone(agent.dispatch(req, sessions))
+        self.assertFalse(sessions)
 
 
 class Validation(unittest.TestCase):

@@ -513,6 +513,7 @@ class Session:
                     stream.close()
         if self.master is not None:
             os.close(self.master)
+            self.master = None
         if self.relay:
             self.relay.close()
         if self.profile:
@@ -568,7 +569,9 @@ def dispatch(req, sessions):
         return result
     session = sessions[sid]
     if op == "close":
-        return sessions.pop(sid).close()
+        session.close()
+        del sessions[sid]
+        return None
     if op == "alive":
         return session.process.poll() is None
     if op == "poll":
@@ -582,6 +585,20 @@ def dispatch(req, sessions):
     raise ValueError("未知操作")
 
 
+def pipe_authenticated(reader, port, cmdline):
+    # Linux stdio has no preamble. Wait until virtio is open before prompting
+    # the named-pipe peer. Verify its launch nonce before touching either disk.
+    values = [arg.partition(b"=")[2] for arg in cmdline.split()
+              if arg.partition(b"=")[0] == b"pond.pipe_nonce"]
+    if not values:
+        return True
+    if len(values) != 1 or len(values[0]) != 32 or any(c not in b"0123456789abcdef" for c in values[0]):
+        return False
+    port.write(b"POND-PIPE-1\n")
+    port.flush()
+    return secrets.compare_digest(reader.readline(34), values[0] + b"\n")
+
+
 def main():
     wait_device(PORT)
     PORT.chmod(0o600)
@@ -589,6 +606,8 @@ def main():
         import io
         reader = io.BufferedReader(fd)
         port = io.BufferedWriter(fd)
+        if not pipe_authenticated(reader, port, Path("/proc/cmdline").read_bytes()):
+            return
         try:
             prepare()
         except Exception as exc:

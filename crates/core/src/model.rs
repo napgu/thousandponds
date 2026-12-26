@@ -136,6 +136,8 @@ pub struct Task {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Memory {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
     pub id: String,
     pub assistant_id: String,
     pub task_id: Option<String>,

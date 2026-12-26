@@ -74,6 +74,7 @@ row_model!(Task {
     updated_at
 });
 row_model!(Memory {
+    environment_id,
     id,
     assistant_id,
     task_id,

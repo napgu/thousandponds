@@ -136,6 +136,13 @@ impl Store {
         if version < 6 {
             tx.execute_batch(include_str!("environments_v6.sql"))?;
         }
+        // Early v6 builds scoped sessions and tasks but not retained memories.
+        let migrate_memories = !tx
+            .prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='environment_id'")?
+            .exists([])?;
+        if migrate_memories {
+            tx.execute_batch(include_str!("memory_scope_v6.sql"))?;
+        }
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS desktop_updates (
                  id INTEGER PRIMARY KEY CHECK(id=1),
@@ -180,7 +187,7 @@ impl Store {
                 FOREIGN KEY(task_id,call_id) REFERENCES tool_calls(task_id,call_id)
              ) STRICT;",
         )?;
-        if version < 6 {
+        if version < 6 || migrate_memories {
             require(
                 !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "本地会话关联不一致，升级已回滚",

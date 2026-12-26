@@ -108,10 +108,16 @@ fn invoke(db: &Connection, actor: &Task, config: &Service, action: Action) -> Re
             report(&task(db, &task_id)?)
         }
         SuggestMemory { body } => {
-            let m = add(db, owner, Some(&actor.id), &body)?;
+            let m = add(
+                db,
+                owner,
+                Some(&actor.id),
+                actor.environment_id.as_deref(),
+                &body,
+            )?;
             json!({"id":m.id,"state":m.state})
         }
-        SearchMemory { query } => return Ok(Reply::Memories(search(db, owner, &query)?)),
+        SearchMemory { query } => return Ok(Reply::Memories(search(db, actor, &query)?)),
         Reject { .. } => return Err(Error::Invalid("不支持的工具或参数")),
     };
     Ok(Reply::Text(value))

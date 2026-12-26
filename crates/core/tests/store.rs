@@ -333,24 +333,41 @@ fn delete(s: &Store, lease: &Lease, target: &str, call: &str) -> Value {
     last(s, lease)
 }
 
+fn bind_environment(s: &Store, assistant: &str) -> String {
+    let id = Uuid::new_v4().to_string();
+    s.bind_environment(&Environment {
+        id: id.clone(),
+        assistant_id: assistant.into(),
+        template: "debian13".into(),
+        accelerator: "tcg".into(),
+        cpus: 1,
+        memory_mib: 1024,
+        disk_gib: 1,
+    })
+    .unwrap();
+    id
+}
+
+fn guest_task(s: &Store, owner: &str, service: &str, environment: &str) -> Lease {
+    s.submit_in_environment(
+        owner,
+        None,
+        "新会话",
+        service,
+        Some(false),
+        ReviewOptions::default(),
+        CodexMode::Manual,
+        false,
+        Some(environment),
+    )
+    .unwrap();
+    claim(s)
+}
+
 #[test]
 fn delegation_and_task_status_stay_in_the_authorized_environment() {
     let (_dir, s, owner) = fixture();
     let target = child(&s, &owner, false);
-    let bind = |assistant: &str| {
-        let id = Uuid::new_v4().to_string();
-        s.bind_environment(&Environment {
-            id: id.clone(),
-            assistant_id: assistant.into(),
-            template: "debian13".into(),
-            accelerator: "tcg".into(),
-            cpus: 1,
-            memory_mib: 1024,
-            disk_gib: 1,
-        })
-        .unwrap();
-        id
-    };
     let status = |lease: &Lease, task_id: &str| {
         let action = Action::TaskStatus {
             task_id: task_id.into(),
@@ -374,22 +391,8 @@ fn delegation_and_task_status_stay_in_the_authorized_environment() {
 
     let local = s.submit(&owner, None, "本机分派").unwrap();
     let local_task = assign(&claim(&s), "本机结果");
-    let start = |environment: &str| {
-        s.submit_in_environment(
-            &owner,
-            None,
-            "新会话",
-            local.service_id.as_deref().unwrap(),
-            Some(false),
-            ReviewOptions::default(),
-            CodexMode::Manual,
-            false,
-            Some(environment),
-        )
-        .unwrap();
-        claim(&s)
-    };
-    let first = bind(&owner);
+    let start = |env: &str| guest_task(&s, &owner, local.service_id.as_deref().unwrap(), env);
+    let first = bind_environment(&s, &owner);
     let lease = start(&first);
     assert!(status(&lease, &local_task)["error"].is_string());
     let private = assign(&lease, "专属结果");
@@ -398,8 +401,8 @@ fn delegation_and_task_status_stay_in_the_authorized_environment() {
     s.finish(&same, true, "完成").unwrap();
     s.unbind_environment(&first, &owner).unwrap();
 
-    let second = bind(&owner);
-    bind(&target);
+    let second = bind_environment(&s, &owner);
+    bind_environment(&s, &target);
     let mut other = start(&second);
     // A caller-supplied copy cannot change the environment of a live lease.
     other.task.environment_id = Some(first);
@@ -789,6 +792,133 @@ fn cancellation_of_branch_wakes_only_its_parent() {
             .all(|t| t.status == Status::Cancelled)
     );
     assert!(s.claim(4, 2).unwrap().is_none());
+}
+
+#[test]
+fn memory_recall_search_and_replay_require_the_same_environment() {
+    let (dir, s, owner) = fixture();
+    let service = s.snapshot().unwrap().assistants[0]
+        .service_id
+        .clone()
+        .unwrap();
+    let local = s.add_memory(&owner, "新会话 本机").unwrap();
+    let first = bind_environment(&s, &owner);
+    assert!(s.add_memory(&owner, "来自旧网页").is_err());
+    let private = s
+        .add_memory_in_environment(&owner, "新会话 专属", Some(&first))
+        .unwrap();
+    assert_eq!(json!(private)["environmentId"], first);
+    let mut run = guest_task(&s, &owner, &service, &first);
+    run.task.environment_id = None; // Only the persisted lease is authoritative.
+    let search = |lease: &Lease| {
+        let action = Action::SearchMemory {
+            query: "新会话".into(),
+        };
+        apply(&s, lease, "lookup", action).unwrap();
+        last(&s, lease)["memories"].clone()
+    };
+    let hits = json!([{"id":private.id,"body":private.body}]);
+    assert_eq!(search(&run), hits);
+    let recalled = s.context(&run).unwrap().memories;
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0].id, private.id);
+
+    let sql = rusqlite::Connection::open(dir.path().join("store.db")).unwrap();
+    let stored: String = sql
+        .query_row(
+            "SELECT memory_ids FROM tool_calls WHERE task_id=?1",
+            [&run.task.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, json!([private.id]).to_string());
+    // Replay of an old search must recheck each ID, even if it used to match.
+    sql.execute(
+        "UPDATE tool_calls SET memory_ids=?1 WHERE task_id=?2",
+        (json!([local.id, private.id]).to_string(), &run.task.id),
+    )
+    .unwrap();
+    assert_eq!(last(&s, &run)["memories"], hits);
+    assert!(
+        sql.execute(
+            "UPDATE memories SET environment_id=NULL WHERE id=?1",
+            [&private.id]
+        )
+        .is_err()
+    );
+    s.finish(&run, true, "完成").unwrap();
+    s.unbind_environment(&first, &owner).unwrap();
+
+    let second = bind_environment(&s, &owner);
+    assert!(
+        s.add_memory_in_environment(&owner, "旧确认", Some(&first))
+            .is_err()
+    );
+    let run = guest_task(&s, &owner, &service, &second);
+    assert_eq!(search(&run), json!([]));
+    assert!(s.context(&run).unwrap().memories.is_empty());
+    s.finish(&run, true, "完成").unwrap();
+    s.unbind_environment(&second, &owner).unwrap();
+    s.submit(&owner, None, "新会话").unwrap();
+    let run = claim(&s);
+    assert_eq!(search(&run), json!([{"id":local.id,"body":local.body}]));
+    s.finish(&run, true, "完成").unwrap();
+}
+
+#[test]
+fn delegated_memory_keeps_the_parent_environment_even_after_late_confirmation() {
+    let (dir, s, owner) = fixture();
+    let target = child(&s, &owner, false);
+    let service = s.snapshot().unwrap().assistants[0]
+        .service_id
+        .clone()
+        .unwrap();
+    let local = s.add_memory(&target, "下一步 本机").unwrap();
+    let env = bind_environment(&s, &owner);
+    let parent = guest_task(&s, &owner, &service, &env);
+    assert_eq!(
+        delegate(&s, &parent, &target, "assign").unwrap(),
+        Step::Waiting
+    );
+    let sub = claim(&s);
+    assert!(s.context(&sub).unwrap().memories.is_empty());
+    apply(
+        &s,
+        &sub,
+        "save",
+        Action::SuggestMemory {
+            body: "下一步 来自上级环境".into(),
+        },
+    )
+    .unwrap();
+    let proposal = s.snapshot().unwrap().memories.pop().unwrap();
+    assert_eq!(proposal.environment_id.as_ref(), Some(&env));
+    s.finish(&sub, true, "完成").unwrap();
+    s.finish(&claim(&s), true, "完成").unwrap();
+    s.unbind_environment(&env, &owner).unwrap();
+
+    // Reproduce the first v6 schema, where only tasks and sessions had scope.
+    let path = dir.path().join("store.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER fixed_memory_environment;
+         DROP TRIGGER check_memory_environment;
+         ALTER TABLE memories DROP COLUMN environment_id;",
+        )
+        .unwrap();
+    let s = Store::open(&path).unwrap();
+    s.review_memory(&proposal.id, MemoryState::Retained)
+        .unwrap();
+    let saved = s.snapshot().unwrap().memories;
+    assert!(saved[0].environment_id.is_none());
+    assert_eq!(saved[1].environment_id.as_ref(), Some(&env));
+    s.submit(&target, None, "下一步").unwrap();
+    let run = claim(&s);
+    let recalled = s.context(&run).unwrap().memories;
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0].id, local.id);
+    s.finish(&run, true, "完成").unwrap();
 }
 
 #[test]

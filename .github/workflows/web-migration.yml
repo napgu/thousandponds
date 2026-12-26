@@ -60,3 +60,57 @@ jobs:
           $env:PONDS_WEB_BIN = (Resolve-Path "../target/local/thousandponds-web$ext").Path
           $env:PONDS_EXECUTOR_BIN = (Resolve-Path "../target/local/thousandponds-executor$ext").Path
           npx --no-install playwright test -c playwright.web.config.ts
+
+  terminal:
+    if: github.repository_id == '1500988729' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 50
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      # Until the engine PR lands, combine only its immutable reviewed tree
+      # with this UI in a disposable runner. Do not write to either branch.
+      - name: Integrate the pinned runtime when testing the standalone UI PR
+        if: github.head_ref == 'feat/web-primary-ui' && hashFiles('scripts/test_native_pty.py') == ''
+        shell: bash
+        run: |
+          engine=c15d5de939e72911b46a74ba26731528d9bde0b2
+          git fetch --no-tags --depth=30 origin "$engine"
+          git -c user.name=ci -c user.email=ci@example.invalid merge --no-commit --no-ff "$engine"
+          # portable-pty introduces a second bitflags major. The combined lock
+          # only needs package-name disambiguation, never a version change.
+          cargo fetch --target "$(rustc -vV | sed -n 's/^host: //p')"
+          python -IB - <<'PY'
+          from pathlib import Path
+          import subprocess
+          expected = subprocess.check_output(['git','show',':Cargo.lock']).decode()
+          current = Path('Cargo.lock').read_text()
+          unqualify = lambda text: text.replace('"bitflags 2.13.2"', '"bitflags"')
+          if unqualify(current) != unqualify(expected):
+              raise SystemExit("Review combined Cargo.lock before testing")
+          PY
+      - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Build the release binaries with the actual terminal runtime
+        run: python -IB scripts/package_local.py
+      - name: Approve a native CLI command and verify its cwd in Chrome
+        shell: pwsh
+        run: |
+          if (!(Test-Path scripts/test_native_pty.py)) { throw 'Missing integrated runtime' }
+          $env:CHROMIUM_PATH = if ($IsWindows) {
+            Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          } else { (Get-Command google-chrome).Source }
+          node desktop/tests/browser-pty.mjs target/local

@@ -165,7 +165,19 @@ test('无桌面启动、会话边界、单写者、断开重连与退出', async
   const worker = run(executor, '--data-dir', profile)
   if (!windows) worker.input.end() // No interactive terminal. Stop via SIGTERM below.
   await create(page)
-  await expect(button(page, '交互式 CLI')).toHaveCount(0)
+  await expect(button(page, '交互式 CLI')).toBeVisible()
+  const first = (await (await command(snapshot)).json()).snapshot
+  expect(first.webFeatures.installed).toBe(false)
+  expect(first.webPreferences).toEqual({ ctrlToSend: false, defaultDelegation: true })
+  await button(page, '全局设置').click()
+  await expect(page.getByRole('region', { name: '软件更新' })).toContainText('独立运行包')
+  const saved = page.waitForResponse(r =>
+    r.url().endsWith('/api/v1/commands') && r.request().postDataJSON().op === 'set_web_preferences')
+  await choose(combo(page, '发送快捷键'), /^Ctrl \+ Enter 发送/)
+  expect((await (await saved).json()).ok).toBe(true)
+  await expect(combo(page, '发送快捷键')).toContainText('Ctrl + Enter 发送')
+  await button(page, '关闭').click()
+  await expect(page.getByRole('dialog')).toBeHidden()
   await expect(page.getByLabel('API Key')).toHaveCount(0)
   expect(await run(executor, '--data-dir', profile).closed).toBe(1)
   const replay = await page.request.post(url.origin + '/api/v1/session', {
@@ -180,7 +192,12 @@ test('无桌面启动、会话边界、单写者、断开重连与退出', async
     { op: 'pick_project', path: profile },
     { op: 'snapshot', extra: true },
     { op: 'submit_cli', authorized: true },
-    { op: 'fetch_models', apiKey: 'never-echo', url: 'https://example.invalid', protocol: 'openai' },
+    { op: 'fetch_models', apiKey: 'never-echo', url: 'https://example.invalid', protocol: 'openai', redirect: 'https://example.org' },
+    { op: 'save_provider', apiKey: 'never-echo', keyFile: 'unsafe' },
+    { op: 'start_connect', url: 'https://example.org' },
+    { op: 'pick_project', previousProjectId: 'x', paths: [profile] },
+    { op: 'set_web_preferences', ctrlToSend: false, defaultDelegation: 'yes' },
+    { op: 'terminal_open', backend: 'codex', authorized: true, command: 'untrusted' },
     { op: 'set_autostart', enabled: true },
     { op: 'install_update' },
     { op: 'quit' },
@@ -213,8 +230,24 @@ test('无桌面启动、会话边界、单写者、断开重连与退出', async
   const restarted = run(executor, '--data-dir', profile, '--project', folder)
   await expect(page.getByRole('alert')).toHaveCount(0)
   const pick = { op: 'pick_project' }
-  expect((await (await command(pick)).json()).project.paths).toEqual([folder])
-  expect((await (await command(pick)).json()).ok).toBe(false)
+  const { project } = await (await command(pick)).json()
+  expect(project.paths).toEqual([folder])
+  expect(project.terminalFullAccess).toBeUndefined()
+  if (!windows && first.webFeatures.terminal) {
+    // Grant directory trust first. Neither legacy --project nor trust should
+    // substitute for an independent native confirmation, including Full Access.
+    expect((await (await command({ op: 'confirm_project_trust', projectId: project.id })).json()).ok).toBe(true)
+    for (const codexMode of ['manual', 'full_access']) {
+      const response = await command({
+        op: 'terminal_open', backend: 'codex', source: 'bundled', projectId: project.id, mode: 'api',
+        authorized: true, cols: 80, rows: 24, codexMode, ...(codexMode === 'full_access' && { fullAccessConfirmed: true }),
+      })
+      expect(await response.json()).toMatchObject({ ok: false, error: expect.stringContaining('本机图形桌面') })
+    }
+  }
+  // Windows with a desktop can open the native picker after consuming an offer.
+  if (!windows) expect((await (await command(pick)).json()).ok).toBe(false)
+  expect((await (await command(snapshot)).json()).snapshot.webPreferences.ctrlToSend).toBe(true)
   await expect(button(page, '网页助手')).toBeVisible()
   await button(page, '退出网页会话').click()
   await expect(page.getByRole('status')).toContainText('已退出网页会话')
@@ -239,9 +272,24 @@ test('共享目录取消与信任、离线逐项审批、正式执行端重启�
   const command = await login(page, await server.link())
   await button(page, '全局设置').click()
   await button(page, '供应商设置').click()
-  await expect(page.getByText(/--add-provider/)).toBeVisible()
-  await expect(button(page, '添加供应商')).toHaveCount(0)
-  await expect(page.locator('input[type=password]')).toHaveCount(0)
+  await expect(button(page, '一键接入百川阁')).toBeEnabled()
+  await expect(button(page, '添加供应商')).toBeEnabled()
+  await button(page, '编辑').click()
+  const provider = page.getByRole('dialog')
+  const key = provider.locator('input[type=password]')
+  await expect(key).toHaveValue('')
+  await provider.getByLabel('供应商名称').fill('网页隔离服务')
+  await clickCommand(button(page, '保存供应商'), 'save_provider')
+  await expect(provider).toBeHidden()
+  await expect(page.getByRole('heading', { name: '网页隔离服务' })).toBeVisible()
+  // Route invalid input all the way to the Rust provider validator, without
+  // accessing a real credential or initiating a provider network connection.
+  const rejected = await command({ op: 'fetch_models', protocol: 'openai', id: null,
+    apiKey: 'never-echo', url: 'file:///not-allowed' })
+  expect(rejected.status()).toBe(200)
+  const result = await rejected.json()
+  expect(result.ok).toBe(false)
+  expect(JSON.stringify(result)).not.toContain('never-echo')
   await create(page)
   const { snapshot: view } = await (await command(snapshot)).json()
   expect(view.trustedProjects).toEqual([])
@@ -251,7 +299,7 @@ test('共享目录取消与信任、离线逐项审批、正式执行端重启�
     prompt: '禁止提交', sessionId: null, codexMode: 'manual', assistantInteraction: true,
   }
   expect((await command({ ...submit, authorized: false })).status()).toBe(403)
-  expect((await command({ ...submit, codexMode: 'full_access', fullAccessConfirmed: true,
+  expect((await command({ ...submit, codexMode: 'full_access', fullAccessConfirmed: false,
     projectId: 'unknown', projectAuthorized: true })).status()).toBe(403)
   expect((await (await command({ ...submit, projectId: 'unknown', projectAuthorized: true })).json()).ok).toBe(false)
   expect((await (await command({ op: 'review_project', id: 'unknown', approved: true })).json()).ok).toBe(false)
@@ -262,7 +310,7 @@ test('共享目录取消与信任、离线逐项审批、正式执行端重启�
   await button(page, '发送').click()
   await expect(last).toContainText('离线应答：整理计划')
   const mode = combo(page, 'Codex 审批模式')
-  await expectOptions(mode, ['自动审核', '手动审批'])
+  await expectOptions(mode, view.webFeatures.fullAccess ? ['自动审核', '手动审批', 'Full Access'] : ['自动审核', '手动审批'])
   await choose(mode, '手动审批')
   await draft.fill('修改项目')
   await offline.project(plain)
@@ -299,7 +347,7 @@ test('共享目录取消与信任、离线逐项审批、正式执行端重启�
   await button(page, '仅批准这一次').click()
   await expect(last).toContainText('离线应答：修改项目')
   expect(readFileSync(file, 'utf8')).toBe('export default 42;\n')
-  expect((await (await command({ op: 'pick_project' })).json()).ok).toBe(false)
+  if (!windows) expect((await (await command({ op: 'pick_project' })).json()).ok).toBe(false)
 
   const report = await (await command(snapshot)).text()
   expect(report).not.toMatch(/web-fixture-only-credential|457afde6-796b-48b9-b225-2940af2fbccb|credentialRef/)
@@ -426,5 +474,62 @@ if (process.platform === 'linux' && previous) {
     } finally {
       db.close()
     }
+  })
+}
+
+// Build this example from the exact .14 source, with its own target directory.
+// Only the model and vault are synthetic. The old program creates its own
+// original database. The new executor must reuse it without any import step.
+const legacy = process.env.PONDS_14_FIXTURE
+if (legacy) {
+  test('.14 原执行端的助手、任务、记忆与凭证引用原地升级，新偏好跨端口保留', async ({ page, services: { run, profile } }) => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const data = join(profile, 'local-v1')
+    const old = run(legacy, profile)
+    const service = run(web, '--data-dir', data)
+    const entry = await service.link()
+    const oldCommand = await login(page, entry)
+    await create(page)
+    await page.getByLabel('任务文本').fill('升级前记录')
+    await button(page, '发送').click()
+    await expect(page.locator('.history')).toContainText('离线应答：升级前记录')
+    const id = (await (await oldCommand(snapshot)).json()).snapshot.assistants[0].id
+    expect((await (await oldCommand({ op: 'add_memory', assistantId: id, body: '升级前记忆' })).json()).ok).toBe(true)
+    const before = (await (await oldCommand(snapshot)).json()).snapshot
+    expect(before.webPreferences).toBeUndefined()
+    await old.stop()
+    const check = () => {
+      const db = new DatabaseSync(join(data, 'thousandponds.sqlite3'), { readOnly: true })
+      try {
+        expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
+        return db.prepare('SELECT credential_ref FROM providers').get()!.credential_ref
+      } finally { db.close() }
+    }
+    const syntheticRef = check()
+    expect(typeof syntheticRef).toBe('string')
+    const worker = run(executor, '--data-dir', data)
+    await expect.poll(async () => (await oldCommand(snapshot)).status()).toBe(200)
+    const after = (await (await oldCommand(snapshot)).json()).snapshot
+    for (const field of ['providers','assistants','services','sessions','tasks','events','memories']) {
+      expect(after[field]).toEqual(before[field])
+    }
+    expect(JSON.stringify(after)).not.toContain(String(syntheticRef))
+    expect((await (await oldCommand({ op: 'set_web_preferences', ctrlToSend: true, defaultDelegation: false })).json()).ok).toBe(true)
+    const replacement = run(web, '--data-dir', data)
+    const next = await replacement.link()
+    expect(next.port).not.toBe(entry.port)
+    await service.stop()
+    const fresh = await page.context().newPage()
+    const command = await login(fresh, next)
+    await button(fresh, '网页助手').click()
+    await expect(fresh.locator('.history')).toContainText('离线应答：升级前记录')
+    await button(fresh, '全局设置').click()
+    await expect(combo(fresh, '发送快捷键')).toContainText('Ctrl + Enter 发送')
+    await expect(fresh.getByRole('checkbox', { name: /新建助手时默认授权/ })).not.toBeChecked()
+    expect((await (await command(snapshot)).json()).snapshot.webPreferences.ctrlToSend).toBe(true)
+    await fresh.close()
+    await replacement.stop()
+    await worker.stop()
+    expect(check()).toBe(syntheticRef)
   })
 }

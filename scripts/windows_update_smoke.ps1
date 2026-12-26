@@ -62,20 +62,36 @@ function Wait-Result([string]$label, [scriptblock]$predicate, [int]$seconds = 30
     throw "Timed out waiting for $label"
 }
 
+function Get-InstalledProcesses {
+    # Web service and CLI helpers run the same installed binary. Match the role by
+    # the fixed argument as well as checking the installed executable path.
+    foreach ($row in Get-CimInstance Win32_Process -Filter "Name='thousandponds.exe'") {
+        $process = Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+        if (!$process -or $process.HasExited -or $process.Path -ne $exe) { continue }
+        if (!$row.CommandLine) { throw 'Could not distinguish launcher and web service.' }
+        [PSCustomObject]@{
+            Process = $process
+            WebChild = $row.CommandLine -match '^\s*(?:"[^"]+"|\S+)\s+"?--web-child"?\s*$'
+            NativeTui = $row.CommandLine -match '^\s*(?:"[^"]+"|\S+)\s+"?--native-tui"?(?:\s|$)'
+            ParentId = $row.ParentProcessId
+        }
+    }
+}
+
 function Get-InstalledProcess {
-    $found = @(Get-Process -Name thousandponds -ErrorAction SilentlyContinue |
-        Where-Object { !$_.HasExited -and $_.Path -eq $exe })
-    if ($found.Count -gt 1) { throw 'Unexpected duplicate application.' }
-    if ($found.Count -eq 1) { return $found[0] }
+    $hosts = @(Get-InstalledProcesses | Where-Object { !$_.WebChild -and !$_.NativeTui })
+    if ($hosts.Count -gt 1) { throw 'Unexpected duplicate application.' }
+    if ($hosts.Count -eq 1) { return $hosts[0].Process }
 }
 
 function Stop-InstalledProcess {
     $proc = Get-InstalledProcess
     if ($proc) {
-        # Normal window close hides the app. Only stop this test installation.
+        # Only stop the test launcher. EOF on its private pipe must terminate the child.
         $proc.Kill()
         if (!$proc.WaitForExit(10000)) { throw 'Test process did not stop.' }
     }
+    $null = Wait-Result 'launcher, web child and terminal exit' { @(Get-InstalledProcesses).Count -eq 0 } 15
 }
 
 function Invoke-Setup([string]$program) {
@@ -138,6 +154,13 @@ function Start-Desktop([bool]$preferRestricted) {
 function Test-Settings([string]$action) {
     $result = node "$PSScriptRoot/../desktop/tests/windows-update.mjs" $port $action
     if ($LASTEXITCODE) { throw "Installed update UI failed $action" }
+    if ($action -ne 'upgrade') {
+        $hostProcess = Get-InstalledProcess
+        $children = @(Get-InstalledProcesses | Where-Object { $_.WebChild })
+        if (!$hostProcess -or $children.Count -ne 1 -or $children[0].ParentId -ne $hostProcess.Id) {
+            throw 'Expected one installed launcher and its web child.'
+        }
+    }
     if ($action -eq 'cross') {
         $marker = $result | Where-Object { $_ -match '^TEST-ID=[a-f0-9-]{36}$' }
         if (!$marker) { throw 'Missing synthetic assistant ID.' }
@@ -212,6 +235,9 @@ try {
 
     Test-Settings upgrade
     if (!$app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'Initial app did not hand off successfully.' }
+    $null = Wait-Result 'old web child exit' {
+        @(Get-InstalledProcesses | Where-Object { $_.WebChild -and $_.ParentId -eq $app.Id }).Count -eq 0
+    } 10
     $null = Wait-Result 'NSIS version change' { (Get-InstalledVersion) -eq $target } 90
     $expected = (Get-Content -LiteralPath (Join-Path $feed 'expected.sha256') -Raw).Trim()
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $expected -or $initialHash -eq $expected) {

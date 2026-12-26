@@ -5,7 +5,7 @@ use std::{fs, path::PathBuf, sync::Arc};
 
 use serde_json::json;
 use thousandponds_core::{Lease, Store};
-use thousandponds_local::{NoLogin, run_executor};
+use thousandponds_local::{ConsoleOffer, NoLogin, run_executor};
 use thousandponds_runtime::{
     app::Desktop,
     cli::CliGrants,
@@ -85,6 +85,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("不能准备离线供应商".into());
     }
     // The browser test offers its synthetic projects through the real console.
-    run_executor(host, &dir, &[])?;
+    run_executor(host, &dir, &[], ConsoleOffer::Project)?;
     Ok(())
 }

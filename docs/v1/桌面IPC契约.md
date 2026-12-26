@@ -1,5 +1,7 @@
 # 千潭阁桌面 IPC 契约
 
+> 当前安装版主窗口仅能 invoke `launch`，请求 `open` 或 `copy`。浏览器业务走[本机网页服务](网页主界面.md)的同源接口。下文的 `dispatch` 说明供旧版与隔离测试夹具对照。
+
 唯一入口 `invoke<Reply>('dispatch', { request })`。Rust 从一个 JSON 值严格反序列化为内部标签 `op` 的 Request 枚举，拒绝未知字段并将解析失败统一映射为通用提示，避免反射输入。仅打包的本地主窗口 main 有该能力，拒绝远端、新窗口、任意路径、原始 SQL、shell、启动参数、读取密钥和调用者身份。UI 渲染纯文本。测试进程 `cargo run --locked -p thousandponds-runtime --example desktop_fixture` 在临时目录创建 SQLite，覆盖助手业务请求。交互式终端由桌面外壳单独处理，测试夹具不具备启动能力。stdin 每行一个 request（不包 {request}），stdout 每行一个 Reply。退出时清理。仅限测试替身，禁用真实网络、CLI、登录启动和钥匙串。
 
 ```ts

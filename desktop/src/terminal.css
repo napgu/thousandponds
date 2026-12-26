@@ -1,0 +1,46 @@
+.terminal-project, .terminal-policy { display: grid; gap: 8px; min-width: 0 }
+.terminal-policy { grid-template-columns: repeat(2,minmax(0,1fr)); font-size: 13px; font-weight: 600 }
+.terminal-policy .select-trigger { margin-top: 7px }
+.terminal-project button { justify-self: start }
+.terminal-project bdi, .terminal-live bdi {
+  display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--muted); font-weight: 400;
+}
+dialog.terminal-dialog form.terminal { min-height: 0; flex-shrink: 1 }
+.terminal-fields {
+  display: flex; flex-direction: column; gap: inherit;
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  margin: -4px; padding: 4px; scroll-padding-block: 8px;
+}
+.terminal-fields > * { flex: none }
+dialog.terminal-dialog:has(.terminal-live) {
+  width: min(1240px,96vw); max-height: 96vh; max-height: 96dvh; padding: 20px;
+}
+.terminal-live { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; flex: none }
+.terminal-live header, .terminal-live h2, .terminal-live footer {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+}
+.terminal-live header { padding-right: 40px }
+.terminal-live header .badge { white-space: normal; max-width: 100% }
+.terminal-live footer { padding-top: 10px; justify-content: start; font-size: 13px }
+.terminal-live .warning { flex-wrap: wrap }
+.terminal-live h2 { padding: 0 }
+.terminal-surface {
+  padding: 12px; border-radius: 10px; background: #102926; overflow: hidden;
+  height: clamp(170px, 100vh - 265px, 800px); height: clamp(170px, 100dvh - 265px, 800px);
+}
+.terminal-surface:focus-within { outline: 2px solid var(--focus); outline-offset: 2px }
+.terminal-surface > div { height: 100%; width: 100% }
+.terminal-surface .xterm .xterm-helper-textarea { resize: none; width: 0; padding: 0; border: none }
+@media (max-width: 560px) {
+  dialog.terminal-dialog:has(.terminal-live) { width: 100vw; max-width: 100vw; padding: 14px }
+  .terminal .choices { flex-wrap: wrap }
+  .terminal .choices label { min-width: 113px }
+  .terminal footer { flex-wrap: wrap }
+  dialog.terminal-dialog .terminal footer { padding-top: 8px }
+  .terminal-live { gap: 6px }
+  .terminal-live .terminal-surface { height: clamp(120px, 100dvh - 300px, 600px) }
+  .terminal footer small { flex-basis: 100% }
+  .terminal-surface { padding: 6px }
+  .terminal-live footer { gap: 6px }
+  .terminal-live footer button.outline { padding: 0 8px }
+}

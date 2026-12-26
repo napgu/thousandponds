@@ -1,8 +1,8 @@
-# 千潭阁桌面端
+# 千潭阁网页与启动器
 
-[本地执行端与网页服务](../docs/v1/本地执行端与网页服务.md)和原桌面版共用此 React 界面。浏览器通过网页服务提供的一次性链接登录，原桌面版通过 [Tauri 主窗口的 dispatch 命令](../docs/v1/桌面IPC契约.md)读取和操作水域。直接打开静态文件或 Vite 预览无法获得本机访问权。以下说明适用于原桌面版。
+业务页面由本机网页服务提供。安装版保留托盘、原生确认、自动启动、更新和单实例后台，主窗口仅加载固定的 [launcher](launcher/index.html)，只允许请求打开网页或复制一次性链接。浏览器用同源认证访问 [本机 API](../docs/v1/网页主界面.md)，直接打开静态文件或 Vite 预览无法获得本机访问权。旧的 WebView 业务桥仅用于隔离测试。网页终端的键盘输入会经过本机网页服务和执行端，详情见[交互与权限](../docs/v1/网页交互终端.md)。
 
-Windows x64 开发版使用 WebView2。按 [Windows 构建与实机清单](../docs/v1/Windows实机清单.md)构建当前用户 NSIS 安装包、核对程序版本和验收范围。Windows 的助手任务使用全局配置的供应商，三款原版 CLI 由本人从侧栏打开独立控制台。
+Windows x64 启动器使用 WebView2。按 [Windows 构建与实机清单](../docs/v1/Windows实机清单.md)构建当前用户 NSIS 安装包。正常使用请在默认浏览器操作，侧栏「交互式 CLI」按执行端能力提供当前网页或系统终端。
 
 ## 界面操作
 
@@ -28,7 +28,7 @@ CHROMIUM_PATH=/usr/bin/chromium npm run test:ui
 ```
 
 - `npm run build` 检查 TypeScript，输出 `dist/`。
-- `npm run test:ui` 重新构建页面和 Rust `desktop_fixture`，在回环地址 `127.0.0.1:4198` 预览生产构建，使用与桌面配置一致的内容安全策略。`tests/desktop.spec.ts` 用 Playwright 操作页面。测试桥将 IPC 请求交给临时进程，真实执行分派、SQLite 和任务调度。凭证库、模型、三种 CLI 和登录启动均使用离线替身。`tests/transport.spec.ts` 另行模拟连接故障及授权期间服务变更。
+- `npm run test:ui` 重新构建页面和 Rust `desktop_fixture`，在回环地址 `127.0.0.1:4198` 预览生产构建，使用与本机网页服务一致的内容安全策略。`tests/desktop.spec.ts` 用 Playwright 操作页面。测试桥将 IPC 请求交给临时进程，真实执行分派、SQLite 和任务调度。凭证库、模型、三种 CLI 和登录启动均使用离线替身。`tests/transport.spec.ts` 另行模拟连接故障及授权期间服务变更。
 - `npm run agent:prepare` 下载并校验内置 Codex。详见[离线准备与打包](../scripts/CODEX.md)和[引擎验证](../docs/v1/内置Codex助手.md)。
 - `npm start` 自动准备内置引擎，构建并启动桌面应用，使用实际本机数据及系统服务。此入口与测试进程彼此独立。需要验证外部服务时，先确认费用、数据范围和授权。
 - `npm run tauri build` 构建应用。macOS 的系统钥匙串、登录启动、窗口恢复、签名、安装和长时间运行需按[验收计划](../docs/v1/实现与验收计划.md)在目标主机另验。
@@ -45,11 +45,11 @@ CHROMIUM_PATH=/usr/bin/chromium npm run test:ui
 
 在 Ubuntu 22.04 x86_64 打包前安装 `fcitx5-frontend-gtk3` 和 `ibus-gtk3`。请给项目使用独立的 Cargo 目标目录。Linux 打包前置命令在该目录的 `.tauri` 下准备锁定的工具，检查两种 GTK 3 前端、缓存和客户端库，再让原打包插件生成 AppImage。宿主模块可能依赖比包内 GLib 更新的符号，因此默认使用包内模块。显式设置的 `GTK_IM_MODULE_FILE` 仍然优先。桌面负责选择输入法并运行拼音引擎。
 
-从仓库根目录运行 `bash scripts/test_appimage_ime.sh /绝对路径/ThousandPonds.AppImage`。依赖和版本见[预览包构建任务](../.github/workflows/preview-platform.yml)。测试使用独立的 Xvfb、D-Bus、中文环境与临时数据，直接启动 AppImage。两套拼音分别输入 `nihao`、回车、`nihao`、空格、回车。第一次回车只确认字母，空格选择「你好」，最后一次回车应仅提交一条「nihao你好」。脚本检查实际任务记录，也验证没有输入法服务和指定空模块缓存时的英文输入。测试助手没有有效凭据，提交后的模型调用预期失败。
+从仓库根目录运行 `bash scripts/test_appimage_ime.sh /绝对路径/ThousandPonds.AppImage`。依赖和版本见[预览包构建任务](../.github/workflows/preview-platform.yml)。测试使用独立的 Xvfb、D-Bus、中文环境与临时数据，直接启动 AppImage，从真实启动器复制一次性链接，在独立 Chrome 中提交。两套拼音分别输入 `nihao`、回车、`nihao`、空格、回车。第一次回车只确认字母，空格选择「你好」，最后一次回车应仅提交一条「nihao你好」。脚本检查实际任务记录，也验证没有输入法服务和指定空模块缓存时的英文输入。测试助手没有有效凭据，提交后的模型调用预期失败。
 
 在实际 Wayland 或 XWayland 桌面上，分别用已配置的 Fcitx5 和 IBus 重复以上步骤，并核对候选窗、托盘图标、菜单及「全局设置 → 软件更新」中的版本。桌面快捷键或候选键有自定义时以本机设置为准。
 
-## 本人操作项目
+## 本人操作项目 · 系统终端
 
 侧栏「交互式 CLI」无需创建助手。选择保留登录或独立 API，按原生目录选择器和终端提示继续。此入口与助手任务分开，凭据不经页面。终端版本、完整 URL 格式和 [Linux 原生复验步骤](../docs/v1/交互式CLI使用与验收.md)单列。浏览器用例只模拟这个入口的 IPC。
 

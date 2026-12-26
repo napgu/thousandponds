@@ -29,7 +29,19 @@
     ${EndIf}
     !insertmacro RestartManager_RegisterFile $RestartManagerSession "$INSTDIR\${MAINBINARYNAME}.exe"
     ${If} $0 = 0
-      System::Call 'RSTRTMGR::RmGetList(i $RestartManagerSession, *i .r1, *i 0 .r2, p 0, *i .r3) i .r0'
+      ; The same-executable web child observes pipe EOF after the owner
+      ; exits. Briefly recheck ERROR_MORE_DATA while it releases the image.
+      ; Never consent to killing other processes or ignore other errors.
+      StrCpy $4 30
+      wait_for_web_exit:
+        System::Call 'RSTRTMGR::RmGetList(i $RestartManagerSession, *i .r1, *i 0 .r2, p 0, *i .r3) i .r0'
+        ${If} $0 = 234
+          IntOp $4 $4 - 1
+          ${If} $4 > 0
+            Sleep 100
+            Goto wait_for_web_exit
+          ${EndIf}
+        ${EndIf}
     ${EndIf}
     !insertmacro RestartManager_EndSession $RestartManagerSession
     ${If} $0 != 0

@@ -1,6 +1,6 @@
 import mark from '../src-tauri/icons/logo.svg?no-inline'
 
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity,
@@ -13,6 +13,7 @@ import {
   House,
   ListTree,
   LogOut,
+  Menu,
   Plus,
   RefreshCw,
   Settings2,
@@ -118,13 +119,11 @@ function Sidebar() {
           Codex 进程
           {running > 0 && <b>{running}</b>}
         </button>
-        {!browser && (
-          <button aria-haspopup="dialog" onClick={() => show({ name: 'interactive' })}>
-            <SquareTerminal size={18} />
-            交互式 CLI
-            <ArrowUpRight size={15} className="push" />
-          </button>
-        )}
+        <button aria-haspopup="dialog" onClick={() => show({ name: 'interactive' })}>
+          <SquareTerminal size={18} />
+          交互式 CLI
+          <ArrowUpRight size={15} className="push" />
+        </button>
       </nav>
       <div className="tree-title">
         我的水系
@@ -158,6 +157,47 @@ function Sidebar() {
       </button>
       {browser && <Logout />}
     </aside>
+  )
+}
+
+function Navigation() {
+  const { view, modal, offline, snapshot } = useApp()
+  const drawer = useRef<HTMLDialogElement>(null)
+  const [compact, setCompact] = useState(() => matchMedia('(max-width: 820px)').matches)
+  useEffect(() => {
+    const media = matchMedia('(max-width: 820px)')
+    const resize = () => setCompact(media.matches)
+    media.addEventListener('change', resize)
+    return () => media.removeEventListener('change', resize)
+  }, [])
+  useLayoutEffect(() => {
+    drawer.current?.close()
+  }, [view, modal])
+  if (!compact) return <Sidebar />
+  return (
+    <>
+      <header className="compact-bar">
+        <button
+          className="icon" aria-label="打开导航" aria-haspopup="dialog" aria-controls="drawer"
+          onClick={() => drawer.current?.showModal()}
+        >
+          <Menu size={21} />
+        </button>
+        <Brand />
+        <small className="push">{offline ? '已断开' : snapshot.workerRunning ? '运行中' : '已停止'}</small>
+      </header>
+      <dialog
+        id="drawer" ref={drawer} aria-label="导航菜单"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) drawer.current?.close()
+        }}
+      >
+        <button className="icon close" aria-label="关闭导航" onClick={() => drawer.current?.close()}>
+          <X size={19} />
+        </button>
+        <Sidebar />
+      </dialog>
+    </>
   )
 }
 
@@ -252,9 +292,7 @@ function Home() {
           <div>
             <ListTree />
             <h2>追踪任务</h2>
-            <p>在助手中跟进任务。{browser
-              ? '网页关闭后执行端仍会运行。请及时回来处理审批和询问。'
-              : '想亲自操作本地项目，可从侧栏打开交互式 CLI。'}</p>
+            <p>网页关闭后任务继续运行。请及时处理审批和询问，也可从导航打开交互式 CLI。</p>
           </div>
           <div>
             <BookOpen />
@@ -270,6 +308,15 @@ function Home() {
 function App() {
   const state = usePonds()
   const { snapshot, view, byId, offline, refresh, notice, error, setError, modal } = state
+  const main = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const node = main.current
+    if (!node) return
+    node.scrollTop = 0
+    if (document.activeElement === document.body || document.activeElement?.closest('.sidebar, .compact-bar')) {
+      node.focus({ preventScroll: true })
+    }
+  }, [view])
   if (!snapshot)
     return (
       <main className="loading">
@@ -287,12 +334,16 @@ function App() {
   const current = view.name === 'assistant' && byId.get(view.id)
   return (
     <AppState.Provider value={{ ...state, snapshot }}>
-      <Sidebar />
-      <main className="content">
+      <Navigation />
+      <main className="content" ref={main} tabIndex={-1} aria-label="工作区内容">
         <ProjectRequests />
-        {offline && (
+        {offline && !modal && (
           <div role="alert" className="warning">
-            {offline} 当前显示上次读取的记录。
+            <span>{offline} 当前显示上次读取的记录。</span>
+            <button className="outline" onClick={() => void refresh()}>
+              <RefreshCw size={16} />
+              重新连接
+            </button>
           </div>
         )}
         {!modal && error && (
@@ -304,7 +355,7 @@ function App() {
           </div>
         )}
         {current && view.name === 'assistant' ? (
-          <Workspace key={current.id} assistant={current} selected={view.session} />
+          <Workspace key={current.id + ':' + (view.session ?? '')} assistant={current} selected={view.session} />
         ) : view.name === 'providers' ? (
           <ProviderPage />
         ) : view.name === 'tasks' ? (

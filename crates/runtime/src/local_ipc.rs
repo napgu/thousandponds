@@ -36,7 +36,7 @@ const REPLY: Duration = Duration::from_secs(60);
 const START: &str = "无法建立执行端的本机连接，请检查私有数据目录权限和回环网络。";
 const OFFLINE: &str = "无法连接或验证本机执行端，请确认执行端已启动并使用相同版本。";
 const UNKNOWN: &str = "未收到执行端的有效回执，请先检查最新记录，避免重复提交。";
-const LARGE_SNAPSHOT: &str = "本机数据快照超过网页服务的 64 MiB 上限，无法在网页显示。本机记录仍保留。使用默认数据目录时，可退出执行端后用桌面版查看。";
+const LARGE_SNAPSHOT: &str = "本机数据快照超过网页服务的 64 MiB 上限，无法在网页显示。本机记录仍保留。请先备份本机数据目录，再联系维护者。";
 
 #[cfg(windows)]
 use crate::windows_storage::{private_directory, private_file};
@@ -293,11 +293,23 @@ pub async fn serve(
     stop: Arc<AtomicBool>,
     dispatch: impl Fn(Value) -> Value + Send + Sync + 'static,
 ) -> Result<(), String> {
+    serve_ready(dir, stop, dispatch, || ()).await
+}
+
+/// Installed launchers only advertise a link after authenticated IPC is ready.
+/// The same worker lock and shutdown requirements as serve() apply.
+pub async fn serve_ready(
+    dir: &Path,
+    stop: Arc<AtomicBool>,
+    dispatch: impl Fn(Value) -> Value + Send + Sync + 'static,
+    ready: impl FnOnce(),
+) -> Result<(), String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| START)?;
     let port = listener.local_addr().map_err(|_| START)?.port();
     let (endpoint, key) = Endpoint::publish(dir, port).map_err(|_| START)?;
+    ready();
     let dispatch = Arc::new(dispatch);
     let mut connections = JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));

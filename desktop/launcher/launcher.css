@@ -1,0 +1,13 @@
+* { box-sizing: border-box }
+body { margin: 0; color: #12343b; background: #f3f9f8; font: 14px/1.55 system-ui,sans-serif }
+main { max-width: 360px; margin: auto; padding: 28px 24px 14px; text-align: center }
+header { display: flex; gap: 12px; align-items: center; justify-content: center; margin: 0 0 22px }
+header svg { width: 36px; height: 36px }
+h1 { font-size: 23px; letter-spacing: .11em; margin: 0 }
+button { display: flex; align-items: center; justify-content: center; gap: 8px; font: inherit; font-size: 16px; font-weight: 600; color: white; background: #126b66; border: none; border-radius: 10px; width: 100%; min-height: 46px; cursor: pointer }
+button:hover { background: #0c5855 }
+button:focus-visible { outline: 2px solid #258782; outline-offset: 4px }
+button:disabled { opacity: .65; cursor: wait }
+p { margin: 14px 0 0 }
+[role=status] { font-size: 13px; color: #475f60; margin: 6px 0 }
+input { width: 100%; font: inherit; border: 1px solid #2c8c8a; padding: 4px }

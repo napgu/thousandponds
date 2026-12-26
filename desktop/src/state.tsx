@@ -6,6 +6,8 @@ import {
   type ID,
   type Assistant,
   type Cli,
+  type CodexMode,
+  type CodexSource,
   type Project,
   type ProjectApproval,
   type Snapshot,
@@ -32,7 +34,14 @@ export type Modal =
   | { name: 'project'; project: Project; command: Extract<Write, { op: 'submit' }>; then: (id: ID | null) => void }
   | { name: 'review'; approval: ProjectApproval }
   | { name: 'preapproval'; treeId: ID }
-  | { name: 'interactive'; backend?: Cli }
+  | {
+      name: 'interactive'
+      backend?: Cli
+      project?: Project
+      mode?: 'login' | 'api'
+      source?: CodexSource
+      codexMode?: CodexMode
+    }
   | {
       name: 'confirm'
       title: string
@@ -43,7 +52,7 @@ export type Modal =
       then?: () => void
     }
 
-// UI preferences belong to this browser origin or WebView.
+// Older snapshots and isolated fixtures only have origin-local preferences.
 type Preferences = { ctrlToSend: boolean; defaultDelegation: boolean }
 const preferenceKey = 'thousandponds.preferences.v1'
 function loadPreferences(): Preferences {
@@ -55,13 +64,24 @@ function loadPreferences(): Preferences {
   }
 }
 
-// Keep only the lookup key on the current WebView history entry. The desktop
-// allows a single document URL, and all process data must come from a fresh snapshot.
+// Only route identifiers enter history. Never persist prompts, authorizations,
+// names, project paths, search terms or keys. Read the data from the new snapshot.
 function initialView(): View {
   const key = window.history.state
   if (key?.name === 'process' && Number.isSafeInteger(key.id) &&
     typeof key.taskId === 'string' && Number.isSafeInteger(key.startedAt)) {
     return { name: 'process', id: key.id, taskId: key.taskId, startedAt: key.startedAt }
+  }
+  if (browser && key) {
+    const id = typeof key.id === 'string' ? key.id : undefined
+    const owner = typeof key.owner === 'string' ? key.owner : undefined
+    if (key.name === 'assistant' && id) {
+      const session = typeof key.session === 'string' || key.session === null ? key.session : undefined
+      return { name: 'assistant', id, session }
+    }
+    if (key.name === 'tasks') return { name: 'tasks', id, owner }
+    if (key.name === 'memories') return { name: 'memories', owner, pending: key.pending === true }
+    if (key.name === 'providers') return { name: 'providers' }
   }
   return { name: 'home' }
 }
@@ -69,22 +89,34 @@ function initialView(): View {
 export function usePonds() {
   const [view, navigate] = useState<View>(initialView)
   const [modal, setModal] = useState<Modal | null>(null)
-  const updater = useUpdates(!browser && modal?.name === 'settings')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState('')
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [preferences, setPreferences] = useState(loadPreferences)
+  const installed = !browser || snapshot?.webFeatures?.installed === true
+  const updater = useUpdates(installed && modal?.name === 'settings')
+  const [localPreferences, setLocalPreferences] = useState(loadPreferences)
+  const [savingPreferences, setSavingPreferences] = useState<Preferences | null>(null)
+  const preferences = savingPreferences ?? snapshot?.webPreferences ?? localPreferences
   const pollingMs = snapshot?.codexProcesses.some((p) => p.endedAt === null) || snapshot?.tasks.some((task) =>
     task.status === 'queued' || task.status === 'running' || task.status === 'waiting',
   ) ? 300 : 2500
   const lock = useRef(false)
+  const terminalClose = useRef<(() => boolean) | null>(null)
   const polling = useRef<Promise<void> | null>(null)
 
   function changePreferences(change: Partial<Preferences>) {
     const next = { ...preferences, ...change }
-    setPreferences(next)
+    if (snapshot?.webPreferences) {
+      if (lock.current || offline) return
+      // A new local port is a different browser origin. Persist with the executor.
+      setSavingPreferences(next)
+      void write({ op: 'set_web_preferences', ctrlToSend: next.ctrlToSend, defaultDelegation: next.defaultDelegation }, '')
+        .finally(() => setSavingPreferences(null))
+      return
+    }
+    setLocalPreferences(next)
     try {
       localStorage.setItem(preferenceKey, JSON.stringify(next))
       setError('')
@@ -98,13 +130,13 @@ export function usePonds() {
     polling.current = dispatch({ op: 'snapshot' })
       .then((reply) => {
         if (!reply.ok) setOffline(reply.error)
-        else if ('snapshot' in reply) {
+        else if ('snapshot' in reply && Array.isArray(reply.snapshot?.codexProcesses)) {
           setSnapshot(reply.snapshot)
           setOffline('')
-        } else setOffline('后台没有返回水域数据。')
+        } else setOffline('后台未返回兼容的水域数据。请确认网页服务和执行端使用相同版本。')
       })
       .catch(() => setOffline(browser
-        ? '无法连接本机后台。请确认网页服务和执行端正在运行，页面会自动重连。'
+        ? '无法连接本机后台。页面会自动重试。若网页服务已重启，请从启动器重新打开网页，或使用独立服务的新链接。'
         : '无法连接本机后台，请从千潭阁桌面应用打开。'))
       .finally(() => {
         polling.current = null
@@ -120,10 +152,12 @@ export function usePonds() {
     const timer = window.setInterval(sync, pollingMs)
     document.addEventListener('visibilitychange', sync)
     window.addEventListener('focus', sync)
+    window.addEventListener('online', sync)
     return () => {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', sync)
       window.removeEventListener('focus', sync)
+      window.removeEventListener('online', sync)
     }
   }, [refresh, pollingMs])
 
@@ -135,6 +169,9 @@ export function usePonds() {
 
   function show(next: Modal | null) {
     if (lock.current) return
+    // The dialog's X, Escape and browser back should offer the same confirmation
+    // as the terminal's own stop button while an interactive process is running.
+    if (!next && modal?.name === 'interactive' && terminalClose.current && !terminalClose.current()) return
     setError('')
     if (!next && modal?.name === 'trust') {
       // Finish cancellation before exposing the draft again. A stale ID or
@@ -149,20 +186,40 @@ export function usePonds() {
     if (lock.current) return
     setError('')
     setModal(null)
-    if (view.name === 'process' || next.name === 'process') {
-      try {
+    try {
+      if (browser) {
+        if (JSON.stringify(next) !== JSON.stringify(view)) window.history.pushState(next, '')
+      } else if (view.name === 'process' || next.name === 'process') {
         window.history.replaceState(next.name === 'process' ? next : null, '')
-      } catch {
-        // A WebView without history support can still navigate in memory.
       }
+    } catch {
+      // Navigation still works in memory when history writes are restricted.
     }
     navigate(next)
   }
+
+  useEffect(() => {
+    if (!browser) return
+    function restore() {
+      // Never restore an approval or change the target of an in-flight operation.
+      if (lock.current || modal) {
+        try { history.pushState(view, '') } catch { /* History may be unavailable. */ }
+        if (!lock.current) show(null)
+        return
+      }
+      setError('')
+      setNotice('')
+      navigate(initialView())
+    }
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
+  }, [view, modal])
   async function pickProject(select: (project: Project) => void, previousProjectId?: ID) {
     if (lock.current || offline) return
     lock.current = true
     setBusy(true)
     setError('')
+    let picked: Project | undefined
     try {
       const request = { op: 'pick_project', ...(previousProjectId && { previousProjectId }) } as const
       const reply = await dispatch(request)
@@ -174,7 +231,7 @@ export function usePonds() {
           paths.some((p) => typeof p !== 'string' || !p) ||
           !Array.isArray(pendingTrust) || pendingTrust.some((p) => !paths.includes(p))) throw Error()
         if (pendingTrust.length) setModal({ name: 'trust', project: reply.project, select })
-        else select(reply.project)
+        else picked = reply.project
       }
     } catch {
       setError('无法确认项目目录，请重新选择。')
@@ -182,6 +239,8 @@ export function usePonds() {
       lock.current = false
       setBusy(false)
     }
+    // Like the trust confirmation path, allow the callback to open a dialog.
+    if (picked) select(picked)
   }
   async function write(request: Write, message: string, done?: (id: ID | null) => void) {
     if (lock.current || offline) return
@@ -214,6 +273,8 @@ export function usePonds() {
       lock.current = false
       setBusy(false)
     }
+    // Keep the settings sheet and its scroll position after inline changes.
+    if (request.op === 'set_web_preferences') return
     setModal(null)
     setNotice(message)
     done?.(id)
@@ -233,7 +294,9 @@ export function usePonds() {
     view,
     modal,
     updater,
+    installed,
     preferences,
+    savingPreferences: !!savingPreferences,
     changePreferences,
     show,
     go,
@@ -244,6 +307,7 @@ export function usePonds() {
     error,
     setError,
     busy: busy || !!offline,
+    terminalClose,
     pickProject,
     write,
     active,

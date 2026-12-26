@@ -103,6 +103,8 @@ export function ProcessFacts({ p, task, showTask }: { p: CodexProcess; task?: Ta
     <dl>
       <dt>进程号 PID</dt>
       <dd>{p.pid ?? '未取得'}</dd>
+      {p.cliVersion && <><dt>已核验版本</dt><dd>Codex {p.cliVersion}</dd></>}
+      {p.projectRootCount != null && <><dt>已核验项目目录</dt><dd>{p.projectRootCount} 个</dd></>}
       {task && codexPolicy(task) && <><dt>提交设置</dt><dd>{codexPolicy(task)}</dd></>}
       <dt>开始时间</dt>
       <dd>{preciseTime(p.startedAt)}</dd>

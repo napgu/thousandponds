@@ -38,7 +38,7 @@ fn main() {
             .unwrap();
         println!("cargo:rustc-env=THOUSANDPONDS_BUNDLE_VERSION={version}");
     }
-    let manifest = tauri_build::AppManifest::new().commands(&["dispatch"]);
+    let manifest = tauri_build::AppManifest::new().commands(&["launch"]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("无法生成桌面命令权限");
 }

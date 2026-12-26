@@ -137,6 +137,15 @@ impl Store {
                  channel TEXT NOT NULL CHECK(channel IN ('stable','preview'))
              ) STRICT;",
         )?;
+        // Random web ports have different browser storage. Keep only these
+        // two owner preferences, never an authorization or a browsing record.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS web_preferences (
+                 id INTEGER PRIMARY KEY CHECK(id=1),
+                 ctrl_to_send INTEGER NOT NULL CHECK(ctrl_to_send IN (0,1)),
+                 default_delegation INTEGER NOT NULL CHECK(default_delegation IN (0,1))
+             ) STRICT;",
+        )?;
         // Store only the owner-selected source, never a program path or arguments.
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS desktop_codex (

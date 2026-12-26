@@ -44,7 +44,7 @@ async function request(op: Operation): Promise<Result> {
 }
 
 export function CredentialSettings() {
-  const { snapshot, busy, refresh } = useApp()
+  const { snapshot, busy, refresh, installed } = useApp()
   const [pending, setPending] = useState(active)
   const [reply, setReply] = useState<Result | null>(null)
   const panel = useRef<HTMLElement>(null)
@@ -72,7 +72,7 @@ export function CredentialSettings() {
     setReply(null)
   }
 
-  if (!snapshot.linuxCredentials) {
+  if (!installed || !snapshot.linuxCredentials) {
     return snapshot.keychainSupported ? '平台支持，使用时验证访问权限' : '不支持'
   }
 

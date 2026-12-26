@@ -5,9 +5,9 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { chromium, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { openBrowser, selectFolder } from './windows-browser.mjs'
 
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
     process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
@@ -17,7 +17,6 @@ if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
 
 const run = promisify(execFile)
 const exe = join(import.meta.dirname, '../../target/debug/thousandponds.exe')
-const picker = join(import.meta.dirname, '../../scripts/windows_picker.ps1')
 const docs = join(process.env.USERPROFILE, 'Documents')
 await mkdir(docs, { recursive: true })
 const root = await mkdtemp(join(docs, 'ponds-picker-'))
@@ -40,27 +39,27 @@ async function launch() {
     stdio: 'inherit',
   })
   await once(app, 'spawn')
-  page = undefined
-  const deadline = Date.now() + 30_000
-  while (!page && Date.now() < deadline && app.exitCode === null) {
-    if (!browser?.isConnected()) {
-      browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, {
-        noDefaults: true, timeout: 3000,
-      }).catch(() => undefined)
-    }
-    const pages = browser?.contexts().flatMap(c => c.pages())
-      .filter(p => /^http:\/\/tauri\.localhost\/(?:index\.html)?$/.test(p.url())) ?? []
-    if (pages.length > 1) throw Error('Multiple main documents')
-    page = pages[0]
-    if (!page) await delay(250)
-  }
-  if (!page) throw Error('Debug desktop WebView2 did not start')
-  page.setDefaultTimeout(15_000)
+  const session = await openBrowser(port)
+  browser = session.browser
+  page = session.page
 }
 async function stop() {
   await browser?.close().catch(() => {})
   // Closing the window just hides the app. Stop only this test's process.
-  if (app?.pid && app.exitCode === null && app.kill()) await once(app, 'exit')
+  if (!app?.pid) return
+  if (app.exitCode === null && app.signalCode === null && app.kill()) await once(app, 'exit')
+  // The child owns no database. It exits on stdin EOF after its host stops.
+  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+      $web = Get-CimInstance Win32_Process -Filter "Name='thousandponds.exe' AND ParentProcessId=${app.pid}"
+      if (!$web) { exit 0 }
+      Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'Orphaned web child after launcher exit'
+  `], { timeout: 15_000 })
+  app = undefined
 }
 
 try {
@@ -87,11 +86,10 @@ try {
 
   async function pick(action, folder, decision, expected = folder) {
     await button(action).click()
-    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', picker,
-      String(app.pid), '为本次助手任务选择项目目录（可多选）', folder], { timeout: 25_000 })
+    await selectFolder(app.pid, folder)
     const trust = page.getByRole('dialog', { name: '信任项目目录？', exact: true })
     if (decision) {
-      await expect(trust.locator('bdi')).toHaveText([folder], { timeout: 10_000 })
+      await expect(trust.getByRole('list', { name: '待信任的实际目录' }).locator('bdi')).toHaveText([folder], { timeout: 10_000 })
       await trust.getByRole('button', { name: decision, exact: true }).click()
       await trust.waitFor({ state: 'hidden' })
     }
@@ -123,7 +121,7 @@ try {
   await row.getByRole('button', { name: '撤销信任', exact: true }).click()
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
   await pick('选择项目', child, '取消')
-  console.log('PASS  WebView2 startup, inherited trust and revocation')
+  console.log('PASS  Launcher, system browser, inherited trust and revocation')
 } finally {
   await stop()
   await rm(root, { recursive: true, force: true, maxRetries: 5 })

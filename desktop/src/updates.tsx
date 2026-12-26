@@ -4,6 +4,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UpdateRequest, UpdateStatus } from './ipc'
 
 type Action = Exclude<UpdateRequest, { op: 'update_status' }>
+type MissingReceipt = { op: 'check_update' | 'install_update'; error: string }
+
+function inProgress(status: UpdateStatus | null) {
+  return status?.phase === 'checking' || status?.phase === 'downloading' || status?.phase === 'installing'
+}
 
 async function dispatch(request: UpdateRequest) {
   const reply = await send(request)
@@ -16,26 +21,36 @@ async function dispatch(request: UpdateRequest) {
 export function useUpdates(open: boolean) {
   const [status, setStatus] = useState<UpdateStatus | null>(null)
   const [pending, setPending] = useState<Action['op'] | null>(null)
+  const [recovering, setRecovering] = useState(false)
   const [error, setError] = useState('')
   const locked = useRef(false)
   const revision = useRef(0)
   const reading = useRef<number | null>(null)
-  const working = !!pending || ['checking', 'downloading', 'installing'].includes(status?.phase ?? '')
+  const working = !!pending || recovering || inProgress(status)
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (missing?: MissingReceipt) => {
     const id = revision.current
     if (reading.current === id) return
     reading.current = id
     try {
-      const reply = await dispatch({ op: 'update_status' })
+      const reply = await dispatch({ op: 'update_status' }).catch(() => ({
+        ok: false as const, error: '无法读取更新状态，请稍后重试。',
+      }))
       // Never replace a new channel or a completed command with an older poll.
       if (id !== revision.current) return
-      setStatus(reply.ok ? reply.update : null)
-      setError(reply.ok ? '' : reply.error)
-    } catch {
-      if (id !== revision.current) return
-      setStatus(null)
-      setError('无法读取更新状态，请稍后重试。')
+      if (!reply.ok) {
+        // A failed poll must not release the lock or erase an ongoing download.
+        setStatus(last => inProgress(last) ? last : null)
+        setError(reply.error)
+        return
+      }
+      setRecovering(false)
+      setStatus(reply.update)
+      // An unchanged offer is not evidence that installation started. Preserve
+      // the rejection and require fresh consent before any later attempt.
+      const unchanged = reply.update.phase === 'idle' ||
+        (missing?.op === 'install_update' && reply.update.phase === 'available')
+      setError(missing && unchanged ? missing.error : '')
     } finally {
       if (reading.current === id) reading.current = null
     }
@@ -81,19 +96,30 @@ export function useUpdates(open: boolean) {
     revision.current++
     setPending(request.op)
     setError('')
+    let missing: MissingReceipt | undefined
     try {
-      const reply = await dispatch(request)
-      setError(reply.ok ? '' : reply.error)
-      if (reply.ok) setStatus(reply.update)
-      else setStatus((last) => last && { ...last, phase: 'failed', candidate: null })
-    } catch {
-      setStatus(null)
-      setError('未收到更新回执，请重新读取状态。')
+      const reply = await dispatch(request).catch(() => ({
+        ok: false as const, error: '未收到更新回执，请重新读取状态。',
+      }))
+      if (reply.ok) {
+        setError('')
+        setStatus(reply.update)
+      } else if (request.op === 'check_update' || request.op === 'install_update') {
+        // The IPC deadline can expire before the native download. A 503 and
+        // a rejected command both arrive as ok:false. Never replay the write.
+        missing = { op: request.op, error: reply.error }
+        setRecovering(true)
+      } else {
+        setStatus(null)
+        setError(reply.error)
+      }
     } finally {
       revision.current++
       locked.current = false
       setPending(null)
     }
+    // Invalidate outstanding pre-timeout polls before reading the new state.
+    if (missing) void refresh(missing)
   }
 
   return { status, error, working, pending, refresh, run }
@@ -187,7 +213,7 @@ export function UpdateSettings({ updater, blocked }: { updater: Updater; blocked
               <ArrowUpRight size={15} />
             </button>
           </div>
-          {!failure && (status.phase === 'downloading' || hint) && (
+          {(!failure || inProgress(status)) && (status.phase === 'downloading' || hint) && (
             <div role="status">
               {status.phase === 'downloading' ? (
                 <>
@@ -226,16 +252,15 @@ export function UpdateSettings({ updater, blocked }: { updater: Updater; blocked
       {failure && (
         <div role="alert" className="warning">
           {failure}
+          {working && ' 正在重新读取更新状态，请勿重复操作。'}
         </div>
       )}
-      {!status &&
-        (error ? (
-          <button className="outline" disabled={disabled} onClick={() => void refresh()}>
-            重新读取状态
-          </button>
-        ) : (
-          <p role="status">正在读取更新状态…</p>
-        ))}
+      {error && !working && (
+        <button className="outline" disabled={blocked} onClick={() => void refresh()}>
+          重新读取状态
+        </button>
+      )}
+      {!status && !error && <p role="status">正在读取更新状态…</p>}
     </section>
   )
 }

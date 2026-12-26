@@ -1,9 +1,17 @@
+import { version as codexVersion } from '../../scripts/codex.json'
 export type ID = string
 export type Cli = 'codex' | 'claude' | 'opencode'
 export type CodexSource = 'bundled' | 'local'
 export const codexModes = { auto_review: '自动审核', manual: '手动审批', full_access: 'Full Access' }
 export type CodexMode = keyof typeof codexModes
-export type Project = { id: ID; path: string; paths: string[]; pendingTrust: string[] }
+export type Project = {
+  id: ID
+  path: string
+  paths: string[]
+  pendingTrust: string[]
+  terminalFullAccess?: boolean
+  directoryAccess?: { path: string; enter: boolean | null; list: boolean | null; create: boolean | null }[]
+}
 export type Preapproval = { writePaths: string[]; commands: string[]; minutes: number }
 export type ActiveGrant = Omit<Preapproval, 'minutes'> & { treeId: ID; path: string; expiresAt: number }
 export type ProjectApproval = {
@@ -28,6 +36,8 @@ export type ReviewHistory = Pick<ProjectApproval,
   'id' | 'kind' | 'taskId' | 'treeId' | 'rootId' | 'action' | 'policy' | 'risk' | 'reviews'
 > & { outcome: string }
 export type CodexProcess = {
+  cliVersion?: string | null
+  projectRootCount?: number | null
   id: number
   taskId: ID
   source: CodexSource
@@ -89,12 +99,17 @@ export type ConnectRequest =
   | { op: 'connect_status'; connectionId: ID }
   | { op: 'cancel_connect'; connectionId: ID }
 
+type TerminalRequest = import('./terminalProtocol').TerminalRequest
+type TerminalReply = import('./terminalProtocol').TerminalReply
+
 export type Command =
+  | TerminalRequest
   | UpdateRequest
   | CredentialRequest
   | ConnectRequest
   | { op: 'save_connect'; connectionId: ID; name: string; defaultModel: string }
   | { op: 'snapshot' }
+  | { op: 'set_web_preferences'; ctrlToSend: boolean; defaultDelegation: boolean }
   | { op: 'pick_project'; previousProjectId?: ID }
   | { op: 'confirm_project_trust' | 'cancel_project_trust'; projectId: ID }
   | { op: 'revoke_project_trust'; id: ID }
@@ -145,6 +160,7 @@ export type Command =
   | { op: 'set_autostart'; enabled: boolean }
 
 export type Reply =
+  | TerminalReply
   | { ok: true; connectionId: ID; redirectOrigin: string }
   | { ok: true; connectModels: string[] | null }
   | { ok: true; models: string[] }
@@ -156,6 +172,15 @@ export type Reply =
   | { ok: false; error: string } // 可读中文。IPC 连接中断也可能 reject，不自动补发写操作
 
 export type Snapshot = {
+  codexVersion?: string
+  webPreferences?: { ctrlToSend: boolean; defaultDelegation: boolean }
+  webFeatures?: {
+    installed: boolean
+    nativeTerminal: boolean
+    terminal: boolean
+    fullAccess: boolean
+    projectPicker: boolean
+  }
   codexSource: CodexSource
   codexProcesses: CodexProcess[]
   trustedProjects: { id: ID; path: string }[]
@@ -228,10 +253,10 @@ export type Assistant = Snapshot['assistants'][number]
 export type Service = Snapshot['services'][number]
 export type Memory = Snapshot['memories'][number]
 export type Task = Snapshot['tasks'][number]
-export type Write = Exclude<Command, { op: 'snapshot' | 'fetch_models' | 'pick_project' } | UpdateRequest | CredentialRequest | ConnectRequest>
+export type Write = Exclude<Command, { op: 'snapshot' | 'fetch_models' | 'pick_project' } | UpdateRequest | CredentialRequest | ConnectRequest | TerminalRequest>
 
 export const codexNames = { bundled: '内置 Codex', local: '本机 Codex' }
-export const agentEngine = (source: CodexSource) => codexNames[source] + ' 0.178.0'
+export const agentEngine = (source: CodexSource) => codexNames[source] + ' ' + codexVersion
 export const clients = {
   codex: { name: 'Codex', protocol: 'Responses' },
   claude: { name: 'Claude Code', protocol: 'Messages' },

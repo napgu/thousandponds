@@ -144,6 +144,32 @@ fn submit(app: &Desktop, id: &Value, service: &Value, prompt: &str) -> Value {
     )
 }
 
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[test]
+fn bound_assistant_rejects_one_shot_cli_before_host_submission() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = desktop(dir.path(), "127.0.0.1:0".parse().unwrap());
+    let owner = create(&app, "专属", Value::Null);
+    send(
+        &app,
+        json!({"op":"create_environment", "assistantId":owner, "template":"debian13",
+            "accelerator":"tcg", "trustedTest":true, "cpus":1, "memoryMib":1024,
+            "diskGib":1, "confirmed":true}),
+    );
+    // Isolated::submit panics if any key reaches host preflight or the grant queue.
+    for backend in ["codex", "claude", "opencode"] {
+        let reply = app.dispatch(json!({
+            "op":"submit_cli", "assistantId":owner, "backend":backend, "model":MODEL,
+            "prompt":"test", "apiKey":KEY, "authorized":true
+        }));
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("专属环境"));
+        assert!(!reply.to_string().contains(KEY));
+    }
+    assert_eq!(snapshot(&app)["tasks"], json!([]));
+    app.shutdown();
+}
+
 #[test]
 fn update_gate_rejects_writes_and_recovers_after_failed_handoff() {
     let dir = tempfile::tempdir().unwrap();

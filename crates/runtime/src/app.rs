@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use thousandponds_core::{
     Backend, CodexMode, CodexSource, MemoryState, Protocol, ReviewOptions, Store,
 };
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 mod connect;
 mod providers;
@@ -47,6 +47,11 @@ fn explicit_preapproval<'de, D: serde::Deserializer<'de>>(
     serde_json::from_value(Value::Object(obj))
         .map(Some)
         .map_err(serde::de::Error::custom)
+}
+
+// Cover every early return, including IPC validation and the update gate.
+fn single_use_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Zeroizing<String>, D::Error> {
+    String::deserialize(d).map(Zeroizing::new)
 }
 
 #[derive(Deserialize)]
@@ -171,7 +176,8 @@ enum Request {
         backend: Backend,
         model: String,
         prompt: String,
-        api_key: String,
+        #[serde(deserialize_with = "single_use_key")]
+        api_key: Zeroizing<String>,
         authorized: bool,
     },
     Cancel {
@@ -899,24 +905,36 @@ impl Desktop {
                 mut api_key,
                 authorized,
             } => {
+                // Reject before host CLI discovery or grant handling. Store::submit_cli
+                // rechecks the binding transactionally in case it changes meanwhile.
+                if db
+                    .environments()
+                    .map_err(|e| e.to_string())?
+                    .iter()
+                    .any(|environment| environment.assistant_id == assistant_id)
+                {
+                    return Err("专属环境禁止使用宿主机 CLI，请打开环境终端".into());
+                }
                 if !self.cli.supported() {
-                    api_key.zeroize();
                     return Err("此平台不支持 CLI 单次文本任务，请使用交互式 CLI。".into());
                 }
                 if !authorized
                     || backend == Backend::Responses
                     || !cli::valid_model(&model)
                     || api_key.trim().is_empty()
-                    || prompt.contains(&api_key)
-                    || model.contains(&api_key)
+                    || prompt.contains(api_key.as_str())
+                    || model.contains(api_key.as_str())
                 {
-                    api_key.zeroize();
                     return Err("请检查工具、模型、输入和单次授权。".into());
                 }
-                Some(
-                    self.cli
-                        .submit(db, &assistant_id, backend, &model, &prompt, api_key)?,
-                )
+                Some(self.cli.submit(
+                    db,
+                    &assistant_id,
+                    backend,
+                    &model,
+                    &prompt,
+                    std::mem::take(&mut *api_key),
+                )?)
             }
             Cancel { task_id } => {
                 self.worker.projects().cancel(db, &task_id)?;

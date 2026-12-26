@@ -334,6 +334,98 @@ fn delete(s: &Store, lease: &Lease, target: &str, call: &str) -> Value {
 }
 
 #[test]
+fn delegation_and_task_status_stay_in_the_authorized_environment() {
+    let (_dir, s, owner) = fixture();
+    let target = child(&s, &owner, false);
+    let bind = |assistant: &str| {
+        let id = Uuid::new_v4().to_string();
+        s.bind_environment(&Environment {
+            id: id.clone(),
+            assistant_id: assistant.into(),
+            template: "debian13".into(),
+            accelerator: "tcg".into(),
+            cpus: 1,
+            memory_mib: 1024,
+            disk_gib: 1,
+        })
+        .unwrap();
+        id
+    };
+    let status = |lease: &Lease, task_id: &str| {
+        let action = Action::TaskStatus {
+            task_id: task_id.into(),
+        };
+        assert_eq!(apply(&s, lease, "status", action).unwrap(), Step::Continue);
+        last(&s, lease)
+    };
+    let assign = |lease: &Lease, result: &str| {
+        assert_eq!(
+            delegate(&s, lease, &target, "delegate").unwrap(),
+            Step::Waiting
+        );
+        let sub = claim(&s);
+        assert_eq!(sub.task.environment_id, lease.task.environment_id);
+        s.finish(&sub, true, result).unwrap();
+        let resumed = claim(&s);
+        assert_eq!(resumed.task.id, lease.task.id);
+        s.finish(&resumed, true, "完成").unwrap();
+        sub.task.id
+    };
+
+    let local = s.submit(&owner, None, "本机分派").unwrap();
+    let local_task = assign(&claim(&s), "本机结果");
+    let start = |environment: &str| {
+        s.submit_in_environment(
+            &owner,
+            None,
+            "新会话",
+            local.service_id.as_deref().unwrap(),
+            Some(false),
+            ReviewOptions::default(),
+            CodexMode::Manual,
+            false,
+            Some(environment),
+        )
+        .unwrap();
+        claim(&s)
+    };
+    let first = bind(&owner);
+    let lease = start(&first);
+    assert!(status(&lease, &local_task)["error"].is_string());
+    let private = assign(&lease, "专属结果");
+    let same = start(&first);
+    assert_eq!(status(&same, &private)["result"], "专属结果");
+    s.finish(&same, true, "完成").unwrap();
+    s.unbind_environment(&first, &owner).unwrap();
+
+    let second = bind(&owner);
+    bind(&target);
+    let mut other = start(&second);
+    // A caller-supplied copy cannot change the environment of a live lease.
+    other.task.environment_id = Some(first);
+    assert!(status(&other, &private)["error"].is_string());
+    assert_eq!(
+        delegate(&s, &other, &target, "cross").unwrap(),
+        Step::Continue
+    );
+    assert!(last(&s, &other)["error"].is_string());
+    assert!(
+        !json!(s.context(&other).unwrap().history)
+            .to_string()
+            .contains("专属结果")
+    );
+    s.finish(&other, true, "完成").unwrap();
+    s.unbind_environment(&second, &owner).unwrap();
+
+    s.submit(&owner, local.session_id.as_deref(), "本机追问")
+        .unwrap();
+    let resumed = claim(&s);
+    assert!(status(&resumed, &private)["error"].is_string());
+    s.finish(&resumed, true, "完成").unwrap();
+    assert!(s.claim(1, 1).unwrap().is_none());
+}
+
+#[test]
 fn scope_is_derived_from_the_live_lease() {
     let (_dir, s, a) = fixture();
     let b = root(&s);

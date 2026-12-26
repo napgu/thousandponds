@@ -345,7 +345,13 @@ impl Boot {
                 "none",
                 "-no-reboot",
                 "-machine",
-                "q35,dump-guest-core=off",
+                // QEMU rejects dump-guest-core=off on Windows, where
+                // the host crash report policy controls memory collection.
+                if cfg!(windows) {
+                    "q35"
+                } else {
+                    "q35,dump-guest-core=off"
+                },
                 "-accel",
                 &config.accelerator,
             ])

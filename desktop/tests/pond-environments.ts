@@ -136,6 +136,7 @@ export async function exerciseGuests(
     await expect(page.getByRole('radio', { name: '保留登录' })).toHaveCount(0)
     await page.getByRole('checkbox', { name: /授权本次在专属环境/ }).check()
     await click(button(page, '打开网页终端'), 'terminal_open')
+    await refused({ op: 'stop_environment', environmentId: target.id })
     const terminal = page.locator('.xterm-rows')
     await expect(page.getByRole('status').filter({ hasText: '已连接' })).toBeVisible()
     const line = async (input: string, output: string) => {
@@ -276,4 +277,5 @@ export async function exerciseGuests(
   expect(last.environments).toEqual([])
   expect(last.trustedProjects).toEqual([])
   expect(JSON.stringify(last)).not.toContain('web-fixture-only-credential')
+  expect(JSON.stringify(last)).not.toContain('vm-host-canary-only')
 }

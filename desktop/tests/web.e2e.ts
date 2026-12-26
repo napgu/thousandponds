@@ -19,6 +19,13 @@ const fixture = join(debug, 'examples', 'web_fixture' + ext)
 
 function start(root: string, bin: string, ...args: string[]) {
   const env: NodeJS.ProcessEnv = { ...process.env, XDG_DATA_HOME: root, TMPDIR: root }
+  if (bin === fixture && process.env.PONDS_VM_E2E === '1') {
+    // The offline fixture does not contact a provider. Verify that nonempty
+    // host-only values are actually absent in the guest's interactive shell.
+    env.OPENAI_API_KEY = 'vm-host-canary-only'
+    env.PONDS_TOKEN = 'vm-host-canary-only'
+    env.SSH_AUTH_SOCK = join(root, 'no-agent.sock')
+  }
   for (const key of ['DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']) delete env[key]
   const child = spawn(bin, args, { env, windowsHide: true })
   const stderr = createInterface({ input: child.stderr })

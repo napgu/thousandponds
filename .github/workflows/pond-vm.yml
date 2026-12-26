@@ -1,0 +1,86 @@
+name: Private Linux guest
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pond-vm.yml
+      - Cargo.*
+      - crates/**
+      - scripts/pond_vm/**
+      - scripts/codex.json
+      - desktop/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pond-vm-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guest:
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      PONDS_VM_E2E: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13.17'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Use distribution QEMU and report acceleration availability
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          qemu-system-x86_64 --version
+          if test -w /dev/kvm; then echo 'KVM device writable'; else echo 'No writable KVM device'; fi
+      - name: Verify and extract QEMU without running an installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'qemu-w64-setup-20261218.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'pond-qemu'
+          Invoke-WebRequest 'https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261218.exe' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA512).Hash -ne 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8') { throw 'Unverified QEMU archive' }
+          7z x -y "-o$dir" $archive
+          if ($LASTEXITCODE) { throw 'QEMU extraction failed' }
+          $exe = Join-Path $dir 'qemu-system-x86_64.exe'
+          & $exe --version
+          if ($LASTEXITCODE) { throw 'QEMU unavailable' }
+          "THOUSANDPONDS_QEMU=$exe" >> $env:GITHUB_ENV
+          Get-CimInstance Win32_ComputerSystem | Select-Object HypervisorPresent
+      - name: Build and check pinned guest and Linux CLI
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'pond-image'
+          python -IB scripts/pond_vm/build.py --output $image --codex
+          if ($LASTEXITCODE) { throw 'Image preparation failed' }
+          "THOUSANDPONDS_VM_IMAGE=$image" >> $env:GITHUB_ENV
+          "THOUSANDPONDS_VM_BUNDLED_CODEX=$image/codex" >> $env:GITHUB_ENV
+          "THOUSANDPONDS_VM_LOCAL_CODEX=$image/codex" >> $env:GITHUB_ENV
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - working-directory: desktop
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          npx playwright install chromium
+      - run: cargo build --locked -p thousandponds-local --example web_fixture --bins
+      - name: Test real guest transport and persistence under TCG
+        run: cargo test --locked -p thousandponds-runtime --lib environment::machine::tests::real_guest_persists_across_clean_restart -- --ignored --exact --nocapture
+      - name: Test real guest through owner web session under TCG
+        working-directory: desktop
+        run: npx playwright test -c playwright.web.config.ts --grep QEMU --workers=1

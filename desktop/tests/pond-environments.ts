@@ -18,7 +18,7 @@ export async function bindGuest(page: Page, click: Click, name: string, shell = 
   await button(page, '助手设置').click()
   await button(page, '专属环境').click()
   const dialog = page.getByRole('dialog', { name: '专属环境' })
-  const create = button(page, '创建专属环境')
+  const create = dialog.getByRole('button', { name: '创建专属环境', exact: true })
   await expect(create).toBeDisabled()
   if (shell) await choose(combo(dialog, '镜像模板'), /仅 Shell/)
   await choose(combo(dialog, '虚拟化后端'), /TCG/)
@@ -82,6 +82,7 @@ export async function exerciseGuests(
   }
   const start = async () => {
     await click(button(page, '启动环境'), 'start_environment')
+    await expect(page.locator('.vm-status [role=status]')).toHaveText(/^(启动中|运行中|启动异常)$/)
     await close()
   }
   const stop = async () => {
@@ -261,6 +262,9 @@ export async function exerciseGuests(
   await open('甲潭')
   await stop()
   await deleteGuest(page, a.id, click)
+  if (await button(page, '另开会话').count() === 0) {
+    await choose(combo(page, '选择会话'), /历史 · 专属环境 .*VM WAIT/)
+  }
   await expect(page.locator('.compose')).toContainText('执行环境已变更')
   await refused({ ...read, path: filename })
   expect(readFileSync(sentinel, 'utf8')).toBe('host:' + random)

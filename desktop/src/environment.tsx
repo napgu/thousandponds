@@ -31,7 +31,7 @@ function Prerequisites({ host }: { host: EnvironmentHost }) {
         <li>由你核对来源并安装系统的 QEMU x86_64，按需用 <code>THOUSANDPONDS_QEMU</code> 指定程序绝对路径。</li>
         <li>{windows ? '使用 WHPX 需先在固件中开启虚拟化，在 Windows 功能中启用「Windows 虚拟机监控程序平台」并重启。'
           : '使用 KVM 需在固件中开启虚拟化，确认内核支持 KVM 且当前账户有权访问 /dev/kvm。'}</li>
-        <li>在项目根目录执行 <code>python3 -IB scripts/pond_vm/build.py --output pond-image --codex</code>（Windows 使用 python）核验并准备镜像。
+        <li>在项目根目录执行 <code>{windows ? 'python' : 'python3'} -IB scripts/pond_vm/build.py --output pond-image{windows && ' --codex'}</code> 核验并准备镜像。
           将 <code>THOUSANDPONDS_VM_IMAGE</code> 指向该目录的绝对路径。</li>
         <li>助手选用{agentEngine(snapshot.codexSource)}。{windows && '内置版需要将匹配的 Linux 版 codex 放进镜像目录。'}
           本机来源需用 <code>THOUSANDPONDS_VM_LOCAL_CODEX</code> 指定对应 Linux 版程序，不能使用 Windows 程序。</li>

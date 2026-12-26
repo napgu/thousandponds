@@ -379,13 +379,13 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
                 <FolderOpen size={15} />
                 {project.paths.length > 1 && <strong>{project.paths.length} 个目录</strong>}
                 <bdi className="grow" dir="ltr" tabIndex={0}>{projectPaths(project)}</bdi>
-                <button
+                {snapshot.webFeatures?.projectPicker !== false && <button
                   className="text project-pick" disabled={busy || project.paths.length >= 16}
                   title="向本次项目添加其他目录，最多 16 个，不能重复或相互包含"
                   onClick={() => void pickProject(selectProject, project.id)}
                 >
                   <Plus size={15} />添加目录
-                </button>
+                </button>}
                 <button
                   className="icon" aria-label="移除项目" title="清空全部目录，改为无项目聊天"
                   disabled={busy} onClick={() => selectProject(null)}

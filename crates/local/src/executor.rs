@@ -102,10 +102,10 @@ impl Executor {
     fn pick(&self, previous: Option<&str>) -> Result<Option<Value>, String> {
         {
             let mut console = self.console.lock().map_err(|_| "无法选择项目。")?;
-            console.grant = None;
             if previous.is_none()
                 && let Some((paths, offer)) = console.selection.take()
             {
+                console.grant = None;
                 let mut project = self.host.claim_projects(paths)?;
                 if offer != ConsoleOffer::Project {
                     console.grant = project["id"].as_str().map(|id| (id.to_owned(), offer));

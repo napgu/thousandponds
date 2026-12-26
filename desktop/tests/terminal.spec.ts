@@ -230,6 +230,9 @@ test('无头 Full Access 只用于本机单独授权的内置 Codex 终端', asy
   control.consoleFull = true
   await dialog.getByRole('button', { name: '选择项目目录' }).click()
   await dialog.getByRole('button', { name: '信任目录' }).click()
+  await expect(dialog.getByRole('button', { name: '添加目录' })).toHaveCount(0)
+  await expect(dialog.getByRole('checkbox', { name: /有权使用/ })).toBeDisabled()
+  await expect(dialog.getByRole('status')).toContainText('本机仅授权 Full Access')
   await options.click()
   await expect(full).toBeVisible()
   await full.click()

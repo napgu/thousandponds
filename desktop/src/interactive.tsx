@@ -17,6 +17,18 @@ type Options = {
   initialPermission?: CodexMode
 }
 
+// The executor checks the actual, single-use offer. Show its constraints
+// before submitting so a mismatched start cannot spend it by accident.
+function checkConsoleOffer(project: Project, bundledCodex: boolean, full: boolean) {
+  if (project.terminalFullAccess == null)
+    return '此目录未授权终端。请从本机桌面打开执行端，或在执行端控制台另行授权并重新选择项目。'
+  if (!bundledCodex) return '本机仅授权内置 Codex。请切换工具和来源。'
+  if (project.terminalFullAccess === full) return ''
+  return project.terminalFullAccess
+    ? '本机仅授权 Full Access。请核对风险后手动选择该模式，或重新申请普通终端。'
+    : '本机仅授权自动审核或手动审批。请重新选择审批模式。'
+}
+
 export function Interactive(props: Options) {
   const [session, attach] = useState<TerminalSession | null>(null)
   const { webFeatures: features } = useApp().snapshot
@@ -48,7 +60,11 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
   const codex = inline && backend === 'codex'
   const full = codex && permission === 'full_access'
   const allowFull = snapshot.webFeatures?.fullAccess || (source === 'bundled' && selected?.terminalFullAccess)
-  const canStart = !inline || (!!selected && !spent && (codex || selected.paths.length === 1) && !selected.pendingTrust.length)
+  const headless = snapshot.webFeatures?.projectPicker === false
+  const requiredGrant = inline && headless && selected && !spent
+    ? checkConsoleOffer(selected, codex && source === 'bundled', full) : ''
+  const canStart = !inline || (!!selected && !spent && !requiredGrant &&
+    (codex || selected.paths.length === 1) && !selected.pendingTrust.length)
   const canConfirm = canStart && (!full || (fullConfirmed && allowFull))
   const available = inline || native
 
@@ -189,7 +205,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
               <button type="button" className="outline" disabled={disabled} onClick={() => chooseProject()}>
                 <FolderOpen size={16} />{selected ? '重新选择项目' : '选择项目目录'}
               </button>
-              {codex && selected && !spent && (
+              {codex && !headless && selected && !spent && (
                 <button type="button" className="text" disabled={disabled} onClick={() => chooseProject(selected.id)}>
                   添加目录
                 </button>
@@ -198,6 +214,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
             {selected && !spent && (selected.directoryAccess?.length
               ? <DirectoryAccess project={selected} />
               : <bdi dir="ltr">{projectPaths(selected)}</bdi>)}
+            {requiredGrant && <p role="status">{requiredGrant}</p>}
             {spent && !starting && <p>此次选择已使用，请重新选择项目。</p>}
             {selected && !spent && selected.paths.length > 1 && (codex
               ? <p>第一个目录为工作目录，其余目录作为附加目录授权。</p>

@@ -261,18 +261,28 @@ class Session:
                 os.close(slave)
             self.input = self.output = self.master
         else:
-            self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=cwd,
-                                            stderr=subprocess.STDOUT if kind == "run" else subprocess.DEVNULL, env=env)
-            self.input = self.process.stdin.fileno()
+            # Reviewed commands receive EOF from their first instruction.
+            # Only the app-server and interactive PTYs accept later input.
+            self.process = subprocess.Popen(
+                argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                stdin=subprocess.DEVNULL if kind == "run" else subprocess.PIPE,
+                stderr=subprocess.STDOUT if kind == "run" else subprocess.DEVNULL,
+            )
+            self.input = self.process.stdin.fileno() if self.process.stdin else None
             self.output = self.process.stdout.fileno()
         os.set_blocking(self.output, False)
-        os.set_blocking(self.input, False)
+        if self.input is not None:
+            os.set_blocking(self.input, False)
         return {"pid": self.process.pid, "cwd": str(cwd)}
 
     def resize(self, req):
+        if self.master is None:
+            raise ValueError("此会话没有交互终端")
         termios.tcsetwinsize(self.master, (req["rows"], req["cols"]))
 
     def write(self, data):
+        if self.input is None:
+            raise ValueError("非交互命令不接受输入")
         pending = memoryview(base64.b64decode(data, validate=True))
         deadline = time.monotonic() + 5
         while pending:
@@ -282,13 +292,18 @@ class Session:
             pending = pending[os.write(self.input, pending):]
 
     def poll(self):
+        # Observe exit before draining. A child may write its final bytes
+        # between a nonblocking read returning EAGAIN and a waitpid call.
+        code = self.process.poll()
         try:
             data = os.read(self.output, MAX_TEXT)
         except OSError as exc:
             if exc.errno not in (5, 11):
                 raise
             data = b""
-        result = {"data": base64.b64encode(data).decode(), "exited": not data and self.process.poll() is not None}
+        result = {"data": base64.b64encode(data).decode(), "exited": not data and code is not None}
+        if result["exited"]:
+            result["code"] = code
         if self.relay and not self.relay.pending:
             with contextlib.suppress(queue.Empty):
                 result["provider"] = self.relay.requests.get_nowait()
@@ -303,7 +318,6 @@ class Session:
 
     def run(self, command):
         self.start({"kind": "run", "command": command})
-        self.process.stdin.close()
         output = bytearray()
         deadline = time.monotonic() + 20
         while True:
@@ -351,7 +365,7 @@ def dispatch(req, sessions):
             return command.run(req["command"])
     sid = req["session"]
     if op == "open":
-        if sid in sessions or len(sessions) >= 8 or req["kind"] not in ("agent", "shell", "codex"):
+        if sid in sessions or len(sessions) >= 8 or req["kind"] not in ("agent", "shell", "codex", "run"):
             raise ValueError("会话类型、数量或标识无效")
         session = Session()
         try:

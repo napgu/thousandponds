@@ -20,6 +20,7 @@ mod boot;
 mod linux;
 #[cfg(test)]
 mod tests;
+mod usage;
 mod wire;
 
 const BUSY: &str = "专属环境繁忙，请稍后重试。";

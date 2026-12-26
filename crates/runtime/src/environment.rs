@@ -203,6 +203,10 @@ impl Manager {
                 }
                 Some(State::Running(g, _)) if g.running() => {
                     item["pid"] = json!(g.machine.pid());
+                    if let Some((cpu, rss)) = g.machine.usage() {
+                        item["cpuMs"] = json!(cpu);
+                        item["residentMib"] = json!(rss);
+                    }
                     item["codexSource"] = json!(g.source);
                     json!("running")
                 }

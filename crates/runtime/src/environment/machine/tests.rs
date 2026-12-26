@@ -61,6 +61,8 @@ fn real_guest_persists_across_clean_restart() {
     let vm = start(true);
     assert!(vm.running());
     assert_ne!(vm.pid(), std::process::id());
+    let (cpu, rss) = vm.usage().unwrap();
+    assert!(cpu > 0 && rss > 0);
     rpc(
         &vm,
         json!({"op":"put", "path":"hello","before":null,"content":"guest"}),
@@ -69,6 +71,7 @@ fn real_guest_persists_across_clean_restart() {
     assert!(rpc(&vm, json!({"op":"read","path":"../etc/passwd"})).is_err());
     vm.stop().unwrap();
     assert!(!vm.running());
+    assert_eq!(vm.usage(), None);
     let rebooted = start(false);
     assert_eq!(
         rpc(&rebooted, json!({"op":"read","path":"hello"})).unwrap(),

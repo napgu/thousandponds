@@ -16,6 +16,7 @@ use std::{
 };
 
 mod boot;
+pub(super) use boot::{Probe, verify_install};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(test)]
@@ -46,10 +47,10 @@ pub(super) struct Machine {
     serial: AtomicU64,
 }
 
-pub(super) fn diagnose() -> Value {
+pub(super) fn diagnose(root: &Path, probe: &Probe) -> Value {
     let (platform, hardware, hint) = boot::platform();
     let qemu = boot::executable().is_ok();
-    let image = boot::check_image();
+    let image = probe.check_image(root);
     let mut detail = vec![hint];
     if !qemu {
         detail.push(boot::QEMU);
@@ -67,8 +68,9 @@ impl Machine {
         config: &Config,
         fresh: bool,
         binary: Option<&Path>,
+        image: &Path,
     ) -> Result<Self, String> {
-        let boot = boot::Boot::prepare(dir, config, fresh, binary)?;
+        let boot = boot::Boot::prepare(dir, config, fresh, binary, image)?;
         let (sender, requests) = mpsc::sync_channel(8);
         let (tx, rx) = mpsc::sync_channel(1);
         // The spawning thread must outlive the VM. Linux parent-death signals

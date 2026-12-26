@@ -1,6 +1,7 @@
 //! Owner-only VM lifecycle. Web requests name a UUID, never a host path,
 //! command, socket, image, download URL or mount. A running VM is leased via
 //! Arc, so a terminal, transfer or executing job also pins its generation.
+mod install;
 mod machine;
 #[cfg(all(test, target_arch = "x86_64", any(target_os = "linux", windows)))]
 mod tests;
@@ -31,6 +32,10 @@ const STORAGE: &str = "无法核对专属环境的私有目录或数据盘，请
     deny_unknown_fields
 )]
 pub(crate) enum Request {
+    #[serde(rename = "prepare_environment_image")]
+    PrepareImage { confirmed: bool },
+    #[serde(rename = "cancel_environment_image")]
+    CancelImage {},
     #[serde(rename = "create_environment")]
     Create {
         assistant_id: String,
@@ -116,6 +121,7 @@ pub(crate) struct Manager {
     states: Arc<Mutex<HashMap<String, State>>>,
     // Serialize binding and configuration changes, never guest transfers or shutdown.
     changes: Mutex<()>,
+    installer: Arc<install::Installer>,
 }
 
 fn private(path: &Path, new: bool) -> Result<(), String> {
@@ -233,16 +239,18 @@ impl Manager {
         }
         drop(all);
         view["environments"] = Value::Array(items);
-        view["environmentHost"] = machine::diagnose();
+        view["environmentHost"] = self.diagnose()?;
         Ok(())
     }
 
     pub fn active(&self) -> bool {
-        self.states().map_or(true, |all| {
-            all.values().any(|s| !matches!(s, State::Failed(_)))
-        })
+        self.installer.active()
+            || self.states().map_or(true, |all| {
+                all.values().any(|s| !matches!(s, State::Failed(_)))
+            })
     }
     pub fn shutdown(&self) {
+        self.installer.cancel();
         if let Ok(mut all) = self.states.lock() {
             for (_, state) in all.drain() {
                 if let State::Running(g, _) = state {
@@ -256,13 +264,19 @@ impl Manager {
         use Request::*;
         let _guard = if matches!(
             &req,
-            Create { .. } | Start { .. } | Configure { .. } | Delete { .. }
+            Create { .. } | Start { .. } | Configure { .. } | Delete { .. } | PrepareImage { .. }
         ) {
             Some(self.changes.lock().map_err(|_| BUSY)?)
         } else {
             None
         };
         let id = match &req {
+            PrepareImage { confirmed: true } => return self.prepare().map(|()| json!({"ok":true})),
+            PrepareImage { confirmed: false } => return Err(INVALID.into()),
+            CancelImage {} => {
+                self.installer.cancel();
+                return Ok(json!({"ok":true}));
+            }
             Create { .. } => None,
             Configure { environment_id, .. }
             | Start { environment_id }
@@ -444,19 +458,20 @@ impl Manager {
         } else {
             None
         };
+        let image = self.image()?;
         let binary = match source {
             None => None,
-            Some(CodexSource::Bundled) if cfg!(windows) => {
-                std::env::var_os("THOUSANDPONDS_VM_IMAGE").map(|p| PathBuf::from(p).join("codex"))
-            }
+            Some(CodexSource::Bundled) if cfg!(windows) => Some(image.join("codex")),
             Some(CodexSource::Bundled) => bundle
                 .map(Path::to_owned)
-                .or_else(|| std::env::var_os("THOUSANDPONDS_VM_BUNDLED_CODEX").map(PathBuf::from)),
+                .or_else(|| std::env::var_os("THOUSANDPONDS_VM_BUNDLED_CODEX").map(PathBuf::from))
+                .or_else(|| Some(image.join("codex"))),
             Some(CodexSource::Local) => {
                 std::env::var_os("THOUSANDPONDS_VM_LOCAL_CODEX").map(PathBuf::from)
             }
         };
         let states = self.states.clone();
+        let installer = self.installer.clone();
         let id = c.id.clone();
         let mut all = self.states()?;
         if let Some(State::Running(g, _)) = all.get(&id) {
@@ -490,13 +505,16 @@ impl Manager {
                     if fresh && dir.join("initialized").try_exists().map_err(|_| STORAGE)? {
                         return Err(STORAGE.into());
                     }
-                    let machine = Machine::start(&dir, &c, fresh, binary.as_deref())?;
+                    let machine = Machine::start(&dir, &c, fresh, binary.as_deref(), &image)?;
                     if !dir.join("initialized").try_exists().map_err(|_| STORAGE)? {
                         fs::File::create_new(dir.join("initialized")).map_err(|_| STORAGE)?;
                     }
                     Ok(Guest { machine, source })
                 };
                 let result = launch();
+                if result.is_err() {
+                    installer.reset_hint();
+                }
                 if let Ok(mut all) = states.lock()
                     && let Some(state @ State::Starting(_)) = all.get_mut(&c.id)
                 {

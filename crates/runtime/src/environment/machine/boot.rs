@@ -12,7 +12,7 @@ use std::{
 use tempfile::{NamedTempFile, TempPath};
 
 pub(super) const QEMU: &str = "请安装受信任的 QEMU x86_64，或设置 THOUSANDPONDS_QEMU 绝对路径。";
-pub(super) const IMAGE: &str = "缺少匹配的 Linux 镜像或 SHA-256 不符。请用 scripts/pond_vm/build.py 准备 THOUSANDPONDS_VM_IMAGE。";
+pub(super) const IMAGE: &str = "缺少匹配的 Linux 镜像或 SHA-256 不符。请在「准备依赖」内核验镜像。";
 const CODEX: &str = "需要与内置清单匹配的 Linux x86_64 Codex 原版二进制。";
 const DISK: &str =
     "无法安全打开专属数据盘。请检查目录权限、文件类型、配额和可用空间。不会重建原有磁盘。";
@@ -181,8 +181,7 @@ fn verified(
     Ok(temp.map(NamedTempFile::into_temp_path))
 }
 
-fn images(dir: Option<&Path>) -> Result<Vec<TempPath>, String> {
-    let root = PathBuf::from(env::var_os("THOUSANDPONDS_VM_IMAGE").ok_or(IMAGE)?);
+fn images(root: &Path, dir: Option<&Path>) -> Result<Vec<TempPath>, String> {
     let pins: Value =
         serde_json::from_str(include_str!("../../../../../scripts/pond_vm/image.json"))
             .map_err(|_| IMAGE)?;
@@ -195,19 +194,47 @@ fn images(dir: Option<&Path>) -> Result<Vec<TempPath>, String> {
     Ok(snapshot)
 }
 
-pub(super) fn check_image() -> Result<(), String> {
-    // Read-only web snapshots poll frequently. This cache is strictly for the
-    // status hint and is never considered evidence at boot.
-    static CHECK: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
-    let mut cached = CHECK.lock().map_err(|_| IMAGE)?;
-    if let Some((when, ok)) = *cached
-        && when.elapsed() < Duration::from_secs(30)
-    {
-        return if ok { Ok(()) } else { Err(IMAGE.into()) };
+pub(in crate::environment) fn verify_install(root: &Path) -> Result<(), String> {
+    images(root, None)?;
+    let pins: Value = serde_json::from_str(include_str!("../../../../../scripts/codex.json"))
+        .map_err(|_| CODEX)?;
+    let pin = &pins["platforms"]["linux-x64"];
+    verified(
+        &root.join("codex"),
+        pin["sha256"].as_str().ok_or(CODEX)?,
+        pin["size"].as_u64().ok_or(CODEX)?,
+        None,
+    )
+    .map_err(|_| CODEX)?;
+    Ok(())
+}
+
+#[derive(Default)]
+pub(in crate::environment) struct Probe(Mutex<Option<(Instant, bool)>>);
+
+impl Probe {
+    pub(in crate::environment) fn reset(&self) {
+        if let Ok(mut cached) = self.0.lock() {
+            *cached = None;
+        }
     }
-    let result = images(None).map(|_| ());
-    *cached = Some((Instant::now(), result.is_ok()));
-    result
+    pub(super) fn check_image(&self, root: &Path) -> Result<(), String> {
+        // Cache only status hints. Every boot verifies fresh private copies.
+        let mut cached = self.0.lock().map_err(|_| IMAGE)?;
+        if let Some((when, ok)) = *cached
+            && when.elapsed() < Duration::from_secs(if ok { 300 } else { 30 })
+        {
+            return if ok { Ok(()) } else { Err(IMAGE.into()) };
+        }
+        let result = if env::var_os("THOUSANDPONDS_VM_IMAGE").is_some() {
+            // Explicit external images may deliberately be shell-only.
+            images(root, None).map(|_| ())
+        } else {
+            verify_install(root)
+        };
+        *cached = Some((Instant::now(), result.is_ok()));
+        result
+    }
 }
 
 fn data_file(path: &Path, size: u64) -> Result<File, String> {
@@ -293,6 +320,7 @@ impl Boot {
         config: &Config,
         fresh: bool,
         binary: Option<&Path>,
+        image: &Path,
     ) -> Result<Self, String> {
         let (os, hardware, hint) = platform();
         match (os, config.accelerator.as_str()) {
@@ -310,7 +338,7 @@ impl Boot {
         }
         let executable = executable()?;
         let mut command = Command::new(&executable);
-        let mut files = images(Some(dir))?;
+        let mut files = images(image, Some(dir))?;
         let mut size = 0;
         match (config.template.as_str(), binary) {
             ("debian13", Some(path)) => {

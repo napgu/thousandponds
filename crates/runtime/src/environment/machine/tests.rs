@@ -43,7 +43,7 @@ fn never_falls_back_from_an_unknown_accelerator() {
     let dir = tempfile::tempdir().unwrap();
     let mut spec = config();
     spec.accelerator = "kvm:tcg".into();
-    assert!(Machine::start(dir.path(), &spec, true, None).is_err());
+    assert!(Machine::start(dir.path(), &spec, true, None, dir.path()).is_err());
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
 
@@ -78,7 +78,8 @@ fn persistence(spec: Config) {
     let parent = tempfile::tempdir().unwrap();
     let dir = parent.path().join("专属 VM,one");
     std::fs::create_dir(&dir).unwrap();
-    let start = |fresh| Machine::start(&dir, &spec, fresh, None).unwrap();
+    let image = std::path::PathBuf::from(std::env::var_os("THOUSANDPONDS_VM_IMAGE").unwrap());
+    let start = |fresh| Machine::start(&dir, &spec, fresh, None, &image).unwrap();
     let rpc = |vm: &Machine, frame| vm.call(frame, Duration::from_secs(30));
     let vm = start(true);
     assert!(vm.running());

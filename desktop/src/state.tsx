@@ -103,6 +103,7 @@ export function usePonds() {
     task.status === 'queued' || task.status === 'running' || task.status === 'waiting',
   ) ? 300 : 2500
   const lock = useRef(false)
+  const terminalClose = useRef<(() => boolean) | null>(null)
   const polling = useRef<Promise<void> | null>(null)
 
   function changePreferences(change: Partial<Preferences>) {
@@ -168,6 +169,9 @@ export function usePonds() {
 
   function show(next: Modal | null) {
     if (lock.current) return
+    // The dialog's X, Escape and browser back should offer the same confirmation
+    // as the terminal's own stop button while an interactive process is running.
+    if (!next && modal?.name === 'interactive' && terminalClose.current && !terminalClose.current()) return
     setError('')
     if (!next && modal?.name === 'trust') {
       // Finish cancellation before exposing the draft again. A stale ID or
@@ -303,6 +307,7 @@ export function usePonds() {
     error,
     setError,
     busy: busy || !!offline,
+    terminalClose,
     pickProject,
     write,
     active,

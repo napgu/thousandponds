@@ -337,7 +337,7 @@ function App() {
       <Navigation />
       <main className="content" ref={main} tabIndex={-1} aria-label="工作区内容">
         <ProjectRequests />
-        {offline && (
+        {offline && !modal && (
           <div role="alert" className="warning">
             <span>{offline} 当前显示上次读取的记录。</span>
             <button className="outline" onClick={() => void refresh()}>

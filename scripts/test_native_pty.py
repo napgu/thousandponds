@@ -100,10 +100,18 @@ class Upstream(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def process(root, name, env, *arguments):
+def process(root, name, env, *arguments, selection_ready=None):
     target = root / (name + (".exe" if os.name == "nt" else ""))
     with subprocess.Popen([target, *arguments], env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, cwd=env["HOME"]) as child:
+                          stdout=subprocess.PIPE, cwd=env["HOME"],
+                          stderr=subprocess.PIPE if selection_ready is not None else None) as child:
+        if selection_ready is not None:
+            def drain():
+                for line in child.stderr:
+                    if "请在网页核对".encode() in line:
+                        selection_ready.set()
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
         try:
             yield child
         finally:
@@ -115,6 +123,9 @@ def process(root, name, env, *arguments):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     raise
+            if selection_ready is not None:
+                reader.join(timeout=5)
+                assert not reader.is_alive(), "executor still has an open stderr pipe"
             assert child.returncode == 0, f"{name} failed with {child.returncode}"
 
 
@@ -231,9 +242,15 @@ api_key_model_discovery = false
     env["TMPDIR"] = str(tmp / "temp")
     if os.name == "nt":
         env.update({k: os.environ[k] for k in ("SystemRoot", "SystemDrive", "WINDIR", "ProgramFiles",
-                    "ProgramData", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP", "PATH")})
+                    "ProgramData", "PATH")})
+        for folder in ("Roaming", "Local"):
+            (tmp / folder).mkdir()
+        env.update(USERPROFILE=str(tmp), APPDATA=str(tmp / "Roaming"), LOCALAPPDATA=str(tmp / "Local"),
+                   TEMP=env["TMPDIR"], TMP=env["TMPDIR"])
     args = ("--data-dir", tmp / "private")
-    with process(root, "thousandponds-executor", env, *args, "--project", first, "--project", second) as executor:
+    selected = threading.Event()
+    with process(root, "thousandponds-executor", env, *args, "--project", first, "--project", second,
+                 selection_ready=selected) as executor:
         deadline = time.monotonic() + 15
         while not (tmp / "private" / "executor-v1.endpoint").exists():
             assert executor.poll() is None and time.monotonic() < deadline
@@ -269,8 +286,12 @@ api_key_model_discovery = false
             owner.command("terminal_resize", sessionId=login.id, cols=125, rows=35)
             # A second session must not reuse the login profile. Its isolated
             # API endpoint is deliberately unroutable. Do not submit any prompt.
+            # Wait for the console receipt before asking the browser to pick.
+            # Otherwise graphical builds may open the native folder dialog.
+            selected.clear()
             executor.stdin.write(f"project {second}\n".encode())
             executor.stdin.flush()
+            assert selected.wait(15), "executor did not confirm the second project"
             api = Terminal(owner, owner.pick(), "api")
             api.field("推理 URL", "https://ponds.invalid/v1/responses")
             api.field("准确的模型 ID", "fixture-api")

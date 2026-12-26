@@ -257,7 +257,7 @@ export function usePonds() {
         return
       }
       const acknowledgement = request.op === 'start_environment' || request.op === 'stop_environment' ||
-        request.op === 'import_environment' || request.op === 'delete_environment'
+        request.op === 'import_environment' || request.op === 'delete_environment' || request.op === 'configure_environment'
       if (!('id' in reply)) {
         if (!acknowledgement) throw Error()
         id = null
@@ -281,7 +281,7 @@ export function usePonds() {
     }
     // Keep the settings sheet and its scroll position after inline changes.
     if (request.op === 'set_web_preferences') return
-    if (request.op === 'create_environment' || request.op === 'start_environment' ||
+    if (request.op === 'create_environment' || request.op === 'configure_environment' || request.op === 'start_environment' ||
       request.op === 'stop_environment' || request.op === 'import_environment') {
       done?.(id)
       return

@@ -41,10 +41,13 @@ function Prerequisites({ host }: { host: EnvironmentHost }) {
   )
 }
 
-function Create({ assistant, host }: { assistant: Assistant; host: EnvironmentHost }) {
-  const { busy, write, show } = useApp()
+type Context = { assistant: Assistant; host: EnvironmentHost }
+function Settings({ assistant, host, env, finish }: Context & { env?: Environment; finish: () => void }) {
+  const { busy, write, setError } = useApp()
   const hardware = host.platform === 'windows' ? 'whpx' : 'kvm'
-  const [spec, setSpec] = useState<EnvironmentSpec>({
+  const [spec, setSpec] = useState<EnvironmentSpec>(env ? {
+    accelerator: env.accelerator, template: env.template, cpus: env.cpus, memoryMib: env.memoryMib, diskGib: env.diskGib,
+  } : {
     accelerator: hardware, template: 'debian13', cpus: 2, memoryMib: 2048, diskGib: 4,
   })
   const [confirmed, confirm] = useState(false)
@@ -56,17 +59,25 @@ function Create({ assistant, host }: { assistant: Assistant; host: EnvironmentHo
     trust(false)
     setSpec({ ...spec, ...fields })
   }
-  function create(event: FormEvent) {
+  function save(event: FormEvent) {
     event.preventDefault()
-    if (ready) void write({
-      op: 'create_environment', assistantId: assistant.id, ...spec, confirmed: true, ...(test && { trustedTest: true }),
-    }, '')
+    if (!ready) return
+    const consent = { confirmed: true, trustedTest: test ? true : undefined } as const
+    if (env) {
+      const { cpus, memoryMib, accelerator } = spec
+      void write({ op: 'configure_environment', environmentId: env.id, cpus, memoryMib, accelerator, ...consent }, '', finish)
+    } else {
+      void write({ op: 'create_environment', assistantId: assistant.id, ...spec, ...consent }, '')
+    }
   }
   return (
-    <form onSubmit={create}>
-      <p>创建后，{assistant.name} 将在独立的 Linux 虚拟机中运行。停止环境后仍保留 <code>/workspace</code>，原有本机会话只能查看。</p>
+    <form onSubmit={save}>
+      {env ? <>
+        <code>{env.id}</code>
+        <p>镜像模板和磁盘大小创建后不可更改。新的 CPU、内存和虚拟化后端在下次启动时生效。</p>
+      </> : <p>创建后，{assistant.name} 将在独立的 Linux 虚拟机中运行。停止环境后仍保留 <code>/workspace</code>，原有本机会话只能查看。</p>}
       <label>镜像模板
-        <Select label="镜像模板" value={spec.template} disabled={busy}
+        <Select label="镜像模板" value={spec.template} disabled={busy || !!env}
           options={Object.entries(templates).map(([value, label]) => ({ value, label }))}
           onChange={value => change({ template: value as EnvironmentSpec['template'] })} />
       </label>
@@ -87,7 +98,7 @@ function Create({ assistant, host }: { assistant: Assistant; host: EnvironmentHo
             onChange={e => change({ memoryMib: Number(e.target.value) })} />
         </label>
         <label>磁盘 GiB
-          <input type="number" required disabled={busy} min={1} max={32} value={spec.diskGib || ''}
+          <input type="number" required disabled={busy || !!env} min={1} max={32} value={spec.diskGib || ''}
             onChange={e => change({ diskGib: Number(e.target.value) })} />
         </label>
       </div>
@@ -98,11 +109,11 @@ function Create({ assistant, host }: { assistant: Assistant; host: EnvironmentHo
       </label>}
       <label className="check">
         <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => confirm(e.target.checked)} />
-        我同意为此助手创建并绑定专属环境，按上述配额使用本机资源。
+        {env ? '我同意按上述配置调整此环境，并保留工作区。' : '我同意为此助手创建并绑定专属环境，按上述配额使用本机资源。'}
       </label>
       <footer>
-        <button type="button" className="outline" disabled={busy} onClick={() => show(null)}>取消</button>
-        <button type="submit" className="primary" disabled={!ready}>创建专属环境</button>
+        <button type="button" className="outline" disabled={busy} onClick={() => { setError(''); finish() }}>取消</button>
+        <button type="submit" className="primary" disabled={!ready}>{env ? '保存环境配置' : '创建专属环境'}</button>
       </footer>
     </form>
   )
@@ -223,14 +234,16 @@ function Transfer({ env }: { env: Environment }) {
   )
 }
 
-function Manage({ env }: { env: Environment }) {
+function Manage({ env, assistant, host }: Context & { env: Environment }) {
   const { busy, show, write, snapshot } = useApp()
+  const [editing, edit] = useState(false)
   const [confirmId, setId] = useState('')
   const [local, accept] = useState(false)
   const [pending, setPending] = useState(false)
   const running = env.state === 'running'
   const starting = env.state === 'starting'
   const matches = confirmId === env.id && local
+  if (editing) return <Settings env={env} host={host} assistant={assistant} finish={() => edit(false)} />
   async function toggle() {
     setPending(true)
     try {
@@ -275,6 +288,13 @@ function Manage({ env }: { env: Environment }) {
           onClick={() => show({ name: 'interactive', environmentId: env.id })}>
           <SquareTerminal size={16} />打开环境终端
         </button>
+        {!running && !starting && host.platform !== 'unsupported' && (
+          <button className="outline" disabled={busy} onClick={() => {
+            setId('')
+            accept(false)
+            edit(true)
+          }}>编辑环境配置</button>
+        )}
       </div>
       <small>停止后保留工作区，关闭网页不会停机。请先结束环境终端和活动任务，再停止环境。</small>
       {running ? <Transfer env={env} /> : !starting && (
@@ -301,7 +321,7 @@ function Manage({ env }: { env: Environment }) {
 }
 
 export function EnvironmentPanel({ assistant }: { assistant: Assistant }) {
-  const { snapshot } = useApp()
+  const { snapshot, show } = useApp()
   const host = snapshot.environmentHost
   const env = environmentOf(snapshot, assistant.id)
   return (
@@ -309,10 +329,11 @@ export function EnvironmentPanel({ assistant }: { assistant: Assistant }) {
       <h2 id="dialog-title"><Server size={20} />专属环境</h2>
       <p>{describe(assistant)}</p>
       {host ? <>
-        {env && <Manage key={env.id} env={env} />}
+        {env && <Manage key={[env.id, env.state, env.accelerator, env.cpus, env.memoryMib].join('/')}
+          env={env} host={host} assistant={assistant} />}
         <Prerequisites host={host} />
         <small>环境无外部网络和端口转发。只有经授权的模型请求会经本机转发，可能计费。环境不继承本机项目、登录或密钥。</small>
-        {!env && host.platform !== 'unsupported' && <Create assistant={assistant} host={host} />}
+        {!env && host.platform !== 'unsupported' && <Settings assistant={assistant} host={host} finish={() => show(null)} />}
       </> : <p className="warning">执行端没有返回环境信息。请检查后台版本与连接。</p>}
     </>
   )

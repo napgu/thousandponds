@@ -586,6 +586,7 @@ if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
     const { id, assistantId } = await bindGuest(page, clickCommand, '独立潭')
     const first = (await (await command(snapshot)).json()).snapshot
     const env = { environmentId: id }
+    const config = { op: 'configure_environment', ...env, cpus: 2, memoryMib: 2048, accelerator: 'tcg', confirmed: true }
     const submit = { op: 'submit', assistantId, authorized: true, serviceId: first.assistants[0].serviceId,
       prompt: '拒绝宿主回退', sessionId: null, codexMode: 'manual', assistantInteraction: true }
     for (const body of [
@@ -593,6 +594,7 @@ if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
       { op: 'export_environment', ...env, authorized: true, path: '../thousandponds.sqlite3' },
       { op: 'import_environment', ...env, authorized: true, path: 'file.txt', content: 'never' },
       { op: 'start_environment', ...env, executable: 'untrusted' },
+      config, { ...config, trustedTest: true, confirmed: false }, { ...config, trustedTest: true, diskGib: 4 },
       { op: 'terminal_open', ...env, backend: 'shell', mode: 'login', source: 'local', authorized: true, projectId: id,
         assistantId, cols: 80, rows: 24 },
       { op: 'delete_environment', ...env, confirmId: id.slice(1) },
@@ -600,6 +602,30 @@ if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
     ]) expect((await (await command(body)).json()).ok).toBe(false)
     expect((await command({ op: 'start_environment', ...env }, { Origin: 'https://example.invalid' })).status()).toBe(403)
     expect((await command({ op: 'start_environment', ...env }, { Authorization: 'Bearer invalid' })).status()).toBe(401)
+    await button(page, '编辑环境配置').click()
+    const dialog = page.getByRole('dialog')
+    await expect(combo(dialog, '镜像模板')).toBeDisabled()
+    await expect(dialog.getByLabel('磁盘 GiB')).toBeDisabled()
+    await expect(dialog.getByLabel('虚拟 CPU')).toHaveValue('1')
+    const save = button(page, '保存环境配置')
+    const trust = dialog.getByRole('checkbox', { name: /仅做可信测试/ })
+    const authorize = dialog.getByRole('checkbox', { name: /同意按上述配置/ })
+    await authorize.check()
+    await expect(save).toBeDisabled()
+    await trust.check()
+    await expect(save).toBeEnabled()
+    await dialog.getByLabel('虚拟 CPU').fill('2')
+    await dialog.getByLabel('内存 MiB').fill('2048')
+    await expect(authorize).not.toBeChecked()
+    await expect(trust).not.toBeChecked()
+    await choose(combo(dialog, '虚拟化后端'), /硬件加速/)
+    await expect(trust).toHaveCount(0)
+    await authorize.check()
+    await clickCommand(save, 'configure_environment')
+    const info = page.getByRole('region', { name: '环境状态' })
+    await expect(info).toContainText('2 vCPU')
+    await expect(info).toContainText('2048 MiB')
+    await expect(info).toContainText(windows ? 'WHPX' : 'KVM')
     await button(page, '关闭').click()
     await page.getByLabel('任务文本').fill('即使有配置也不在宿主机运行')
     await expect(button(page, '发送')).toBeDisabled()
@@ -612,7 +638,9 @@ if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
     await expect.poll(async () => (await command(snapshot)).status()).toBe(200)
     await page.reload()
     await button(page, '管理专属环境').click()
-    await expect(page.getByRole('region', { name: '环境状态' })).toContainText(id)
+    await expect(info).toContainText(id)
+    await expect(info).toContainText('2048 MiB')
+    await expect(info).toContainText(windows ? 'WHPX' : 'KVM')
     await page.setViewportSize({ width: 360, height: 670 })
     await expect(page.getByRole('dialog')).toBeVisible()
     expect(await page.getByRole('dialog').evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)

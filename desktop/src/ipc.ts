@@ -28,6 +28,8 @@ export type EnvironmentHost = {
 }
 type EnvironmentRequest =
   | ({ op: 'create_environment'; assistantId: ID; confirmed: true; trustedTest?: true } & EnvironmentSpec)
+  | ({ op: 'configure_environment'; environmentId: ID; confirmed: true; trustedTest?: true }
+    & Pick<EnvironmentSpec, 'accelerator' | 'cpus' | 'memoryMib'>)
   | { op: 'start_environment' | 'stop_environment'; environmentId: ID }
   | { op: 'delete_environment'; environmentId: ID; confirmId: string }
   | { op: 'import_environment'; environmentId: ID; path: string; content: string; authorized: true }

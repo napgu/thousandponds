@@ -134,11 +134,6 @@ async function run() {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const daily = join(config, 'config.toml')
-  // On Server 2022, MXC is unavailable. Without a configured Windows
-  // sandbox, Codex downgrades workspace-write to read-only and rejects
-  // --add-dir. Use the native restricted-token sandbox for this fixture
-  // and prefer MXC where available. Keep manual review on both platforms.
-  const windowsSandbox = win ? 'prefer_mxc = true\n[windows]\nsandbox = "unelevated"\n' : ''
   const settings = `model_provider = "offline"
 model = "${model}"
 check_for_update_on_startup = false
@@ -156,7 +151,7 @@ hooks = false
 plugins = false
 shell_snapshot = false
 api_key_model_discovery = false
-${windowsSandbox}`
+`
   writeFileSync(daily, settings)
   const executor = launch('executor', '--terminal-project', project, '--terminal-project', extra)
   await expect.poll(() => existsSync(join(data, 'executor-v1.endpoint')), { timeout: 20_000 }).toBe(true)
@@ -239,6 +234,8 @@ ${windowsSandbox}`
   await open(false)
   await see('附加工作目录')
   await see('其他输入取消')
+  // The disposable Windows host must offer the native sandbox choice.
+  if (win) await see('输入 native')
   await type('yes')
   await see('Ask Codex')
   await see(version)
@@ -280,6 +277,8 @@ ${windowsSandbox}`
   await see('准确的模型 ID')
   await type('fixture-api')
   await see('其他输入取消')
+  // The disposable Windows host must offer the native sandbox choice.
+  if (win) await see('输入 native')
   await type('yes')
   await see('隐藏输入')
   await type(key)

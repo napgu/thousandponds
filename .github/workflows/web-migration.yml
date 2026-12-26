@@ -99,7 +99,7 @@ jobs:
         if: github.head_ref == 'feat/web-primary-ui' && hashFiles('scripts/test_native_pty.py') == ''
         shell: bash
         run: |
-          engine=86052531fef98954dc2847d1b155665d2fd67a03
+          engine=58a0658145b3d8432c9845283cfe60d3fca6fb14
           git fetch --no-tags --depth=30 origin "$engine"
           git -c user.name=ci -c user.email=ci@example.invalid merge --no-commit --no-ff "$engine"
           # Resolve only Cargo name ambiguity and the explicit one-shot grants

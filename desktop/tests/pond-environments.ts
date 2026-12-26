@@ -11,7 +11,9 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 type Click = (target: Locator, op: string) => Promise<{ id: string }>
 type Auth = (data: object, headers?: Record<string, string>) => Promise<APIResponse>
 
-export async function bindGuest(page: Page, click: Click, name: string, shell = false) {
+export async function bindGuest(
+  page: Page, click: Click, name: string, { shell, hardware }: { shell?: boolean; hardware?: boolean } = {},
+) {
   await button(page, '添加水系').click()
   await page.getByLabel('助手名称').fill(name)
   const { id: assistantId } = await click(button(page, '创建助手'), 'create_assistant')
@@ -21,13 +23,18 @@ export async function bindGuest(page: Page, click: Click, name: string, shell = 
   const create = dialog.getByRole('button', { name: '创建专属环境', exact: true })
   await expect(create).toBeDisabled()
   if (shell) await choose(combo(dialog, '镜像模板'), /仅 Shell/)
-  await choose(combo(dialog, '虚拟化后端'), /TCG/)
+  if (hardware) await expect(combo(dialog, '虚拟化后端')).toContainText(process.platform === 'win32' ? 'WHPX' : 'KVM')
+  else await choose(combo(dialog, '虚拟化后端'), /TCG/)
   await dialog.getByLabel('虚拟 CPU').fill('1')
   await dialog.getByLabel('内存 MiB').fill('1536')
   await dialog.getByLabel('磁盘 GiB').fill('1')
   await dialog.getByRole('checkbox', { name: /我同意为此助手/ }).check()
-  await expect(create).toBeDisabled()
-  await dialog.getByRole('checkbox', { name: /仅做可信测试/ }).check()
+  const trust = dialog.getByRole('checkbox', { name: /仅做可信测试/ })
+  if (hardware) await expect(trust).toHaveCount(0)
+  else {
+    await expect(create).toBeDisabled()
+    await trust.check()
+  }
   const { id } = await click(create, 'create_environment')
   await expect(dialog.getByRole('region', { name: '环境状态' })).toContainText(id)
   await expect(dialog).toContainText('1536 MiB')
@@ -52,6 +59,8 @@ export async function exerciseGuests(
   reconnect: (fresh: Page) => Promise<Auth>,
 ) {
   const random = randomUUID().slice(0, 12)
+  const hardware = process.env.PONDS_VM_HARDWARE === '1'
+  const accelerator = hardware ? process.platform === 'win32' ? 'whpx' : 'kvm' : 'tcg'
   const filename = 'probe-' + random + '.txt'
   const sentinel = join(root, 'host-' + random)
   writeFileSync(sentinel, 'host:' + random, { flag: 'wx' })
@@ -65,7 +74,10 @@ export async function exerciseGuests(
     await expect.poll(async () => (await env(id)).state, { timeout: 245_000 }).not.toBe('starting')
     const view = await env(id)
     expect(view.state, view.error ?? '环境启动失败').toBe('running')
+    expect(view.accelerator).toBe(accelerator)
     expect(view.pid).toBeGreaterThan(1)
+    expect(view.cpuMs).toBeGreaterThan(0)
+    expect(view.residentMib).toBeGreaterThan(0)
     return view
   }
   async function refused(request: object) {
@@ -94,12 +106,12 @@ export async function exerciseGuests(
     expect(await (await command(req)).json()).toEqual({ ok: true, content })
   }
   await expect(button(page, '添加水系')).toBeVisible()
-  const a = await bindGuest(page, click, '甲潭')
+  const a = await bindGuest(page, click, '甲潭', { hardware })
   await start()
-  const b = await bindGuest(page, click, '乙潭')
+  const b = await bindGuest(page, click, '乙潭', { hardware })
   await start()
   expect(a.id).not.toBe(b.id)
-  const reserve = await bindGuest(page, click, '备用潭', true)
+  const reserve = await bindGuest(page, click, '备用潭', { hardware, shell: true })
   await button(page, '启动环境').click()
   await expect(page.getByRole('alert')).toContainText('最多运行两个环境')
   await deleteGuest(page, reserve.id, click)
@@ -117,6 +129,9 @@ export async function exerciseGuests(
   for (const path of ['/etc/passwd', '../host', '../' + b.id + '/workspace.raw']) await refused({ ...read, path })
   await refused({ ...read, path: filename, authorized: false })
   await open('甲潭')
+  const usage = page.getByRole('group', { name: 'QEMU 宿主资源用量' })
+  await expect(usage).toContainText(/累计 CPU 时间 \d+\.\d 秒/)
+  await expect(usage).toContainText(/宿主驻留内存 \d+ MiB/)
   await page.getByText('导入或导出文本文件', { exact: true }).click()
   await page.getByLabel('环境内相对路径').fill('owner.txt')
   await page.getByLabel('导入内容').fill('first-' + random)
@@ -167,6 +182,32 @@ export async function exerciseGuests(
   await shell(second, 'second-' + random)
   await checkText(b.id, 'owner.txt', 'second-' + random)
   await checkText(a.id, 'owner.txt', 'first-' + random)
+  const api = { op: 'terminal_open', backend: 'codex', source: 'bundled', mode: 'api', authorized: true,
+    environmentId: b.id, assistantId: b.assistantId, projectId: b.id, codexMode: 'manual', cols: 80, rows: 24 }
+  await refused(api)
+  await refused({ ...api, serviceId: randomUUID() })
+  await button(page, '交互式 CLI · 专属环境').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: /内置 Codex/ }).check()
+  await dialog.getByRole('radio', { name: '助手模型服务' }).check()
+  await expect(dialog).toContainText('test-model · https://web.example.invalid/v1/responses')
+  await choose(combo(dialog, '终端审批模式'), 'Full Access')
+  const authorize = dialog.getByRole('checkbox', { name: /授权本次在专属环境/ })
+  await expect(authorize).toBeDisabled()
+  await choose(combo(dialog, '终端审批模式'), '手动审批')
+  await authorize.check()
+  await click(button(page, '打开网页终端'), 'terminal_open')
+  const rows = dialog.locator('.xterm-rows')
+  await expect(rows).toContainText('Ask Codex', { timeout: 125_000 })
+  await page.getByLabel('原版终端输入').focus()
+  await page.keyboard.insertText('VM CHAT')
+  await expect(rows).toContainText('VM CHAT', { timeout: 30_000 })
+  await page.keyboard.press('Enter')
+  await expect(rows).toContainText('VM OK', { timeout: 125_000 })
+  await expect(rows).not.toContainText('web-fixture-only-credential')
+  await button(page, '结束终端').click()
+  await click(button(page, '确认结束'), 'terminal_close')
+  await expect(dialog).toBeHidden()
   await button(page, '甲潭').click()
   await expectOptions(combo(page, '执行方式'), [/内置 Codex/])
   const submit = async (prompt: string) => {

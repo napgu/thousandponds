@@ -10,7 +10,8 @@ use thousandponds_runtime::app::Desktop;
 
 const HELP: &str =
     "thousandponds-executor [--version] [--data-dir 绝对路径] [--project 绝对路径]... [--add-provider]
-默认使用原千潭阁 local-v1，先退出原桌面后台。重复 --project 给同一次任务选择多个目录。
+默认使用原千潭阁 local-v1，先退出原桌面后台。图形会话请直接在网页选择项目和配置供应商。
+只有本人信任当前网页时才能使用 --project 或 project。此本机选择也可授权一次原版终端（含 Full Access），不再弹系统确认框。
 --add-provider 在本机终端录入新供应商和单个模型，密钥只保存到系统凭证库。
 运行后输入 project 加目录绝对路径选择下一次项目，输入 quit 或按 Ctrl+C 停止。";
 
@@ -91,6 +92,11 @@ fn start() -> Result<(), String> {
         "Linux 模型凭证需要 libsecret-tools、可用的用户 D-Bus 会话和已解锁的 Secret Service。"
     );
     let host = Desktop::open(&dir, NoLogin, resources)?;
+    if !projects.is_empty() {
+        eprintln!(
+            "本机预选允许网页申请一次原版终端，可能使用现有 CLI 登录或 Full Access。链接仅限本人使用。"
+        );
+    }
     if add {
         add_provider(&host)?;
     }

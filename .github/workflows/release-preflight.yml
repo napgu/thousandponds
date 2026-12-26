@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   notes:
-    if: github.repository == 'wsw12321/thousandponds' && github.event.repository.private == false
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

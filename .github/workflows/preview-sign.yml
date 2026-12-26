@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   preflight:
-    if: github.repository == 'wsw12321/thousandponds' && github.event.repository.private == false
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -95,7 +95,8 @@ jobs:
   sign:
     needs: [preflight, windows, linux]
     if: >-
-      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false &&
+      github.run_attempt == '1' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
       github.sha == inputs.source_sha && inputs.confirm_staging &&
       needs.preflight.outputs.environment_id != '' &&
       needs.windows.outputs.receipt != '' && needs.linux.outputs.receipt != '' &&

@@ -29,9 +29,9 @@ env:
 jobs:
   build:
     if: >-
-      github.repository == 'wsw12321/thousandponds' && github.event.repository.private == false &&
+      github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false &&
       (inputs.platform == 'linux' || inputs.platform == 'windows') &&
-      (!inputs.stage || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      (!inputs.stage || (github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
        github.event.inputs.confirm_staging == 'true' && github.sha == github.event.inputs.source_sha))
     runs-on: ${{ inputs.platform == 'windows' && 'windows-2022' || 'ubuntu-22.04' }}
     timeout-minutes: 45

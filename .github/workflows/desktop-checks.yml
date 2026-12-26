@@ -43,7 +43,7 @@ jobs:
       stage: false
 
   native:
-    if: github.repository == 'wsw12321/thousandponds' && github.event.repository.private == false
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +132,7 @@ jobs:
   windows-mxc:
     # The public Windows 11 runner executes the same pinned x64 binaries via
     # Windows emulation. Server 2022 above covers the unsupported native host.
-    if: github.repository == 'wsw12321/thousandponds' && github.event.repository.private == false
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
     runs-on: windows-11-vs2026-arm
     timeout-minutes: 35
     env:

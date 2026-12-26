@@ -16,7 +16,7 @@ spec.loader.exec_module(gate)
 
 SHA = "a" * 40
 TOKEN = "synthetic-token-must-not-be-printed"
-ROOT = "/repos/wsw12321/thousandponds"
+ROOT = "/repos/napgu/thousandponds"
 ENV = "/environments/release-preview"
 POLICY = ENV + "/deployment-branch-policies"
 REVIEWS = "/actions/runs/123/approvals"
@@ -32,14 +32,14 @@ class PreviewGate(unittest.TestCase):
         self.env = {
             "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_REF": "refs/heads/main", "GITHUB_REF_TYPE": "branch",
-            "GITHUB_REPOSITORY": "wsw12321/thousandponds", "GITHUB_REPOSITORY_ID": "1500988729",
+            "GITHUB_REPOSITORY": "napgu/thousandponds", "GITHUB_REPOSITORY_ID": "1500988729",
             "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
             "GITHUB_SHA": SHA, "GITHUB_WORKFLOW_SHA": SHA, "EXPECTED_SHA": SHA,
             "GH_TOKEN": TOKEN, "STAGING_APPROVED": "true", "EXPECTED_ENVIRONMENT_ID": "7",
             "GITHUB_OUTPUT": str(self.output),
         }
         self.data = {
-            "": {"id": 1500988729, "full_name": "wsw12321/thousandponds",
+            "": {"id": 1500988729, "full_name": "napgu/thousandponds",
                  "private": False, "visibility": "public"},
             CARRIER: 404,
             ENV: {"id": 7, "name": "release-preview",
@@ -90,6 +90,16 @@ class PreviewGate(unittest.TestCase):
         self.assertEqual(self.output.read_text(), "existing=yes\n" +
                          ("environment_id=7\n" if success and mode == "check" else ""))
 
+    def test_workflow_repository_guards_match_the_gate(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        guard = (f"github.repository == '{gate.REPOSITORY}' && github.repository_id == '{gate.REPOSITORY_ID}'"
+                 " && github.event.repository.private == false")
+        for path in workflows.glob("*.yml"):
+            for line in path.read_text("utf-8").splitlines():
+                if "github.repository ==" in line:
+                    with self.subTest(workflow=path.name):
+                        self.assertIn(guard, line)
+
     def test_first_carrier_and_existing_mutable_carrier(self):
         self.env.pop("EXPECTED_ENVIRONMENT_ID")
         self.invoke(success=True)
@@ -103,7 +113,7 @@ class PreviewGate(unittest.TestCase):
         for name, value in {
             "GITHUB_ACTIONS": "false", "GITHUB_EVENT_NAME": "pull_request",
             "GITHUB_REF": "refs/tags/main", "GITHUB_REF_TYPE": "tag",
-            "GITHUB_REPOSITORY": "another/thousandponds", "GITHUB_REPOSITORY_ID": "999",
+            "GITHUB_REPOSITORY": "wsw12321/thousandponds", "GITHUB_REPOSITORY_ID": "999",
             "GITHUB_RUN_ATTEMPT": "2", "STAGING_APPROVED": "True", "GH_TOKEN": "",
             "GITHUB_RUN_ID": "../7", "GITHUB_SHA": "b" * 40, "GITHUB_WORKFLOW_SHA": "b" * 40,
             "EXPECTED_SHA": "a" * 39,

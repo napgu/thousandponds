@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   windows-agents:
-    if: github.repository == 'wsw12321/thousandponds' && github.event.repository.private == false
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
@@ -64,7 +64,7 @@ jobs:
         run: ./scripts/preview_agents.ps1
 
   fixtures:
-    if: github.repository == 'wsw12321/thousandponds' && github.event.repository.private == false
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:

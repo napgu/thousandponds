@@ -105,8 +105,9 @@ class Preview(unittest.TestCase):
         # keys. Use the same files as the sparse checkout, without node_modules.
         sign.tool.verified_cli(TOOL)
         src = self.root / "source"
-        for name in ("scripts/preview_common.py", "scripts/preview_sign.py", "scripts/prepare_release.py",
-                     "scripts/preview_tool.py", "desktop/package-lock.json", "release-notes/" + VERSION + ".md"):
+        for name in ("scripts/preview_gate.py", "scripts/preview_common.py", "scripts/preview_sign.py",
+                     "scripts/prepare_release.py", "scripts/preview_tool.py", "desktop/package-lock.json",
+                     "release-notes/" + VERSION + ".md"):
             dest = src / name
             dest.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(c.ROOT / name, dest)
@@ -134,7 +135,8 @@ class Preview(unittest.TestCase):
         policy = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(policy)
         env.update(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="workflow_dispatch",
-                   GITHUB_REPOSITORY_ID="1500988729", GITHUB_REF="refs/heads/main",
+                   GITHUB_REPOSITORY="napgu/thousandponds", GITHUB_REPOSITORY_ID="1500988729",
+                   GITHUB_REF="refs/heads/main",
                    GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=sha, PREVIEW_APPROVED="true")
         creds = {release.KEY: secret, release.PASSWORD: "local-fixture-only"}
         for version in (VERSION, second):
@@ -146,6 +148,8 @@ class Preview(unittest.TestCase):
                 env[target.upper().replace("-", "_") + "_RECEIPT"] = release.encode(receipt).decode()
             for op, extra, expected in [
                     ("sign", {**creds, "GITHUB_REF": "refs/heads/other"}, 1),
+                    ("sign", {**creds, "GITHUB_REPOSITORY": "wsw12321/thousandponds"}, 1),
+                    ("sign", {**creds, "GITHUB_REPOSITORY_ID": "1"}, 1),
                     ("sign", creds, 0), ("verify", creds, 1), ("verify", {}, 0)]:
                 cmd = [sys.executable, "-IB", "scripts/preview_sign.py", op, "--input", self.inputs,
                        "--output", self.root / version, "--version", version, "--tool", TOOL, "--source", sha]

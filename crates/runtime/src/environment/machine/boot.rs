@@ -366,7 +366,11 @@ impl Boot {
                 "-drive",
                 "file=workspace.raw,format=raw,if=virtio",
                 "-chardev",
-                "stdio,id=pond,signal=off",
+                if cfg!(windows) {
+                    "stdio,id=pond"
+                } else {
+                    "stdio,id=pond,signal=off"
+                },
                 "-device",
                 "virtio-serial-pci",
                 "-device",
@@ -381,8 +385,21 @@ impl Boot {
                 .arg("-drive")
                 .arg(format!("file={name},format=raw,if=virtio,readonly=on"));
         }
+        // Only the disposable guest smoke test forwards QEMU diagnostics.
+        // Never expose emulator stderr to the browser or application logs.
+        #[cfg(test)]
+        command.stderr(Stdio::inherit());
         #[cfg(windows)]
-        command.env("SystemRoot", env::var_os("SystemRoot").ok_or(QEMU)?);
+        {
+            command
+                .env("SystemRoot", env::var_os("SystemRoot").ok_or(QEMU)?)
+                .env("TMP", dir)
+                .env("TEMP", dir);
+            let firmware = executable.parent().ok_or(QEMU)?.join("share");
+            if firmware.join("bios-256k.bin").is_file() {
+                command.arg("-L").arg(firmware);
+            }
+        }
         #[cfg(target_os = "linux")]
         super::linux::restrict(
             &mut command,

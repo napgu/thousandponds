@@ -62,6 +62,21 @@ function start(root: string, bin: string, ...args: string[]) {
       expect(await closed).toBe(0)
     },
     async cleanup() {
+      if (bin === fixture && env.PONDS_VM_E2E === '1' && child.exitCode === null && child.signalCode === null) {
+        // An assertion can fail while both machines are active. Let their
+        // supervisor shut down and reap its children before removing the profile.
+        const timeout = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+        }, 30_000)
+        try {
+          child.stdin.once('error', () => {}) // May already be exiting.
+          child.stdin.end('quit\n')
+          await closed
+        } finally {
+          clearTimeout(timeout)
+        }
+        return
+      }
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       await closed
     },

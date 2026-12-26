@@ -1,12 +1,21 @@
 import type { Cli, CodexMode, CodexSource, ConnectionMode, ID } from './ipc'
 
-export type TerminalSession = { sessionId: ID; backend: Cli; mode: ConnectionMode; paths: string[] }
+export type TerminalSession = {
+  sessionId: ID
+  backend: Cli | 'shell'
+  mode: ConnectionMode
+  paths: string[]
+  environmentId?: ID
+}
 type TerminalSize = { cols: number; rows: number }
 
 export type TerminalRequest =
   | ({
       op: 'terminal_open'
-      backend: Cli
+      backend: Cli | 'shell'
+      environmentId?: ID
+      assistantId?: ID
+      serviceId?: ID
       mode: ConnectionMode
       source: CodexSource
       projectId: ID

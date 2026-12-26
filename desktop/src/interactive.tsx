@@ -1,7 +1,7 @@
 import { version as codexVersion } from '../../scripts/codex.json'
 import { useState, type FormEvent } from 'react'
 import { FolderOpen, SquareTerminal } from 'lucide-react'
-import { agentEngine, clients, codexModes, codexNames, type Cli, type CodexMode, type CodexSource, type ConnectionMode, type Project } from './ipc'
+import { agentEngine, clients, codexModes, codexNames, type Cli, type CodexMode, type CodexSource, type ConnectionMode, type Environment, type Project } from './ipc'
 import { Select } from './select'
 import { DirectoryAccess, projectPaths } from './project'
 import { useApp } from './state'
@@ -10,6 +10,7 @@ import { LiveTerminal, useTerminalLaunch } from './terminal'
 import type { TerminalSession } from './terminalProtocol'
 
 type Options = {
+  environmentId?: string
   initial?: Cli
   selected?: Project
   initialMode?: ConnectionMode
@@ -31,12 +32,129 @@ function checkConsoleOffer(project: Project, bundledCodex: boolean, full: boolea
 
 export function Interactive(props: Options) {
   const [session, attach] = useState<TerminalSession | null>(null)
-  const { webFeatures: features } = useApp().snapshot
+  const { webFeatures: features, environments } = useApp().snapshot
   if (session) return <LiveTerminal session={session} />
+  if (props.environmentId !== undefined) {
+    const env = environments?.find(item => item.id === props.environmentId)
+    return env?.state === 'running' ? <GuestLaunch key={env.id} env={env} attach={attach} />
+      : <p id="terminal-title" className="warning">专属环境已停止或不可用。请从助手设置检查并启动环境。</p>
+  }
   // Revoke any previous consent when returning from the native picker,
   // including when no intermediate trust dialog was needed.
   const key = [props.selected?.id, features?.terminal, features?.nativeTerminal, features?.fullAccess].join('/')
   return <Launch key={key} {...props} attach={attach} />
+}
+
+function GuestLaunch({ env, attach }: { env: Environment; attach: (session: TerminalSession) => void }) {
+  const { busy, byId, show, setError, snapshot, serviceOf, who } = useApp()
+  const { mounted, pending } = useTerminalLaunch(false)
+  const [starting, start] = useState(false)
+  const [backend, choose] = useState<'shell' | 'codex'>('shell')
+  const [permission, setPermission] = useState<CodexMode>('auto_review')
+  const [grant, consent] = useState('')
+  const [fullGrant, consentFull] = useState('')
+  const assistant = byId.get(env.assistantId)
+  const service = assistant && serviceOf(assistant)
+  const codex = backend === 'codex'
+  const [mode, setMode] = useState<ConnectionMode>('login')
+  const api = codex && mode === 'api'
+  const full = codex && permission === 'full_access'
+  const source = env.codexSource ?? snapshot.codexSource
+  const disabled = starting || busy
+  const available = !disabled && !!assistant && assistant.deletedAt === null && (!api || (service?.configured && service.protocol === 'openai')) &&
+    (!codex || (env.template === 'debian13' && source === snapshot.codexSource))
+  const scope = [backend, mode, source, permission, env.id, service?.id].join('/')
+  const ready = available && grant === scope && (!full || fullGrant === scope)
+  function revise() {
+    consent('')
+    consentFull('')
+    setError('')
+  }
+  async function launch(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!ready || pending.current) return
+    revise()
+    pending.current = true
+    start(true)
+    try {
+      const reply = await dispatch({
+        op: 'terminal_open', environmentId: env.id, assistantId: env.assistantId, projectId: env.id,
+        backend, mode: api ? 'api' : 'login', source: codex ? source : 'local', cols: 80, rows: 24,
+        authorized: true, ...(api && { serviceId: service?.id }),
+        ...(codex && { codexMode: permission }), ...(full && { fullAccessConfirmed: true }),
+      })
+      if (!reply.ok) {
+        if (mounted.current) setError(reply.error)
+      } else if ('sessionId' in reply && reply.sessionId) {
+        if (mounted.current) attach({
+          sessionId: reply.sessionId, environmentId: env.id, backend, mode, paths: ['/workspace'],
+        })
+        else void closeTerminal(reply.sessionId)
+      } else throw Error()
+    } catch {
+      if (mounted.current) setError('未收到启动回执，请先检查专属环境，避免重复打开。')
+    } finally {
+      pending.current = false
+      start(false)
+    }
+  }
+  return (
+    <form className="terminal" onSubmit={launch}>
+      <header>
+        <h2 id="terminal-title"><SquareTerminal size={21} />交互式 CLI · 专属环境</h2>
+        <p>{who(env.assistantId)} · Linux /workspace</p>
+        <p>{env.id}</p>
+      </header>
+      <div className="terminal-fields">
+        <fieldset disabled={disabled}>
+          <legend>环境内工具</legend>
+          <div className="choices">
+            <label><input type="radio" name="tool" checked={!codex} onChange={() => { revise(); choose('shell') }} />Shell</label>
+            {env.template === 'debian13' && <label>
+              <input type="radio" name="tool" checked={codex} onChange={() => { revise(); choose('codex') }} />
+              {agentEngine(source)}
+            </label>}
+          </div>
+        </fieldset>
+        {codex && <>
+          <fieldset disabled={disabled}>
+            <legend>连接方式</legend>
+            <div className="choices">
+              <label><input type="radio" name="mode" checked={!api} onChange={() => { revise(); setMode('login') }} />环境内离线</label>
+              <label><input type="radio" name="mode" checked={api} onChange={() => { revise(); setMode('api') }} />助手模型服务</label>
+            </div>
+            {api && <p className="mode-info">{service?.configured && service.protocol === 'openai'
+              ? <>授权经本机转发给 <bdi>{service.model} · {service.url}</bdi>。可能发送项目内容并产生费用。</>
+              : '环境终端仅支持 OpenAI Responses。请先为此助手配置兼容的模型服务。'}</p>}
+          </fieldset>
+          <label>审批模式
+            <Select label="终端审批模式" value={permission} disabled={disabled}
+              options={Object.entries(codexModes).map(([value, label]) => ({ value, label }))}
+              onChange={value => { revise(); setPermission(value as CodexMode) }} />
+          </label>
+          {source !== snapshot.codexSource && <p className="warning">请重启专属环境以使用新的 Codex 来源。</p>}
+        </>}
+        <p className="warning">终端内的操作可以修改此环境中的文件。不会沿用宿主登录、密钥和项目目录，也不会开放外部网络。
+          {env.accelerator === 'tcg' && 'TCG 仅限可信测试，不能保证不受信任代码的安全隔离。'}</p>
+        {full && <label className="check warning">
+          <input type="checkbox" checked={fullGrant === scope} disabled={!available}
+            onChange={e => { consent(''); consentFull(e.target.checked ? scope : '') }} />
+          我确认使用 Full Access，取消虚拟机内 Codex 沙箱和操作审批，不授予宿主机权限。
+        </label>}
+        <label className="check">
+          <input type="checkbox" checked={grant === scope} disabled={!available || (full && fullGrant !== scope)}
+            onChange={e => consent(e.target.checked ? scope : '')} />
+          我有权使用此工作区，授权本次在专属环境中打开 {codex ? 'Codex' : 'Shell'}。
+        </label>
+      </div>
+      <footer>
+        <button type="button" className="outline" disabled={disabled} onClick={() => show(null)}>取消</button>
+        <button type="submit" className="primary" disabled={!ready}>
+          <SquareTerminal size={16} />{starting ? '正在启动…' : '打开网页终端'}
+        </button>
+      </footer>
+    </form>
+  )
 }
 
 function Launch({ initial, selected, initialMode, initialSource, initialPermission, attach }:

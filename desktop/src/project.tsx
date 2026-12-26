@@ -1,7 +1,8 @@
 import { Clock3, MessageCircleQuestion, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import {
-  agentEngine, codexModes, shortId, type ActiveGrant, type ID, type Project, type ProjectApproval, type ReviewHistory, type Task,
+  agentEngine, codexModes, environmentOf, shortId, type ActiveGrant, type ID, type Project, type ProjectApproval,
+  type ReviewHistory, type Task,
 } from './ipc'
 import { Select } from './select'
 import { useApp, type Modal } from './state'
@@ -123,13 +124,18 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
   const [allowed, setAllowed] = useState<string[]>([])
   const [duration, setDuration] = useState('10')
   const service = snapshot.services.find((s) => s.id === command.serviceId)
+  const env = environmentOf(snapshot, command.assistantId)
   const assistant = byId.get(command.assistantId)
   const full = command.codexMode === 'full_access'
   const manual = command.codexMode === 'manual'
-  const canDelegate = command.codexMode === 'auto_review' && project.paths.length === 1 &&
+  const canDelegate = !env && command.codexMode === 'auto_review' && project.paths.length === 1 &&
     command.assistantInteraction && service?.allowDelegation
   if (!service?.configured || !assistant || assistant.deletedAt !== null || assistant.serviceId !== service.id) {
     return <p className="warning">助手或模型服务已变更，请关闭窗口后重新核对。</p>
+  }
+  if (env?.id !== project.environmentId || env?.id !== command.environmentId ||
+    (env && (env.state !== 'running' || env.id !== project.id || (env.codexSource && env.codexSource !== snapshot.codexSource)))) {
+    return <p className="warning">执行环境已变更或不可用，请关闭窗口后重新核对。</p>
   }
   // Never normalize a path to a broader scope. The backend checks the actual project and file types.
   const writePaths = paths.split('\n').filter(Boolean)
@@ -142,7 +148,7 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
       ? '请检查相对路径。不能含有隐藏项、通配符、首尾空格或末尾斜杠。'
       : ''
   const preapproval = { writePaths, commands: allowed, minutes }
-  const blocked = busy || (full && snapshot.webFeatures?.fullAccess !== true) || (delegated && (!canDelegate || !!invalid))
+  const blocked = busy || (full && !env && snapshot.webFeatures?.fullAccess !== true) || (delegated && (!canDelegate || !!invalid))
   function fillScope(all: boolean) {
     confirm(false)
     setPaths(all ? '.' : '')
@@ -152,16 +158,17 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
     <>
       <h2 id="project-title">授权本次项目任务</h2>
       <dl>
+        {env && <><dt>Linux 专属环境</dt><dd>{env.id}<br />{env.accelerator.toUpperCase()}{env.accelerator === 'tcg' && ' · 仅限可信测试'}</dd></>}
         <dt>项目目录 · {project.paths.length}</dt>
         <dd><bdi dir="ltr">{projectPaths(project)}</bdi></dd>
         <dt>执行助手</dt>
         <dd>{visible(who(assistant.id))} · {command.recursive ? '递归委派' : '普通任务'}</dd>
         <dt>当前来源</dt>
-        <dd>{agentEngine(snapshot.codexSource)}（启动时按全局设置选择）</dd>
+        <dd>{agentEngine(snapshot.codexSource)}{env ? '（在虚拟机内运行）' : '（启动时按全局设置选择）'}</dd>
         <dt>模型服务</dt>
         <dd>{service.model}<br /><bdi>{service.url}</bdi></dd>
         <dt>Codex 审批</dt>
-        <dd>{codexModes[command.codexMode]}{!full && ' · 工作区写入沙箱'}</dd>
+        <dd>{codexModes[command.codexMode]}{!full && (env ? ' · 虚拟机工作区' : ' · 工作区写入沙箱')}</dd>
         <dt>技术询问</dt>
         <dd>{!command.assistantInteraction ? '直接交给我' : command.autonomous
           ? '完全自主模式 · 无法判断时交给我' : '允许助手进行交互，无法判断时交给我'}
@@ -233,14 +240,15 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
         {delegated && '仅所列操作可由上级按授权放行。其他操作、到期或撤销后的操作均由你逐项审批。'}
         追问需重新选择项目，停止本机后台后授权失效。
       </small>
-      {navigator.userAgent.includes('Windows') && (
+      {env && <small>子任务沿用此环境。工作区保存在虚拟磁盘内，不共享宿主目录、登录或密钥。</small>}
+      {!env && navigator.userAgent.includes('Windows') && (
         <small className="caution">Windows 上的构建和测试仅支持具备 MXC 的 Windows 11。缺少该沙箱时不会执行命令。</small>
       )}
       {full && (
         <label className="check warning">
           <input type="checkbox" checked={fullAccessConfirmed} disabled={busy} onChange={(e) => confirmFullAccess(e.target.checked)} />
           我明确启用 Full Access，取消本次任务树的 Codex 文件和网络沙箱。千潭阁仍限制项目工具和操作授权，不允许越界、联网、安装或发布。
-          {snapshot.webFeatures && '发送后还需在本机确认。'}
+          {env ? '仅在虚拟机内生效，不授予宿主机权限。' : snapshot.webFeatures && '发送后还需在本机确认。'}
         </label>
       )}
       <label className="check project-consent">
@@ -458,6 +466,7 @@ export function ReviewProject({ approval }: { approval: ProjectApproval }) {
       <dl>
         <dt>汇总源泉</dt>
         <dd>{visible(who(task.rootId))}</dd>
+        {task.environmentId && <><dt>Linux 专属环境</dt><dd>{task.environmentId}</dd></>}
         {path && <><dt>项目目录</dt><dd><bdi dir="ltr">{visiblePath(path)}</bdi></dd></>}
         <dt>申请助手</dt>
         <dd>{visible(who(task.assistantId))}{process && ' · ' + agentEngine(process.source)}</dd>

@@ -26,7 +26,7 @@ export type Modal =
   | { name: 'connect' }
   | { name: 'provider'; id?: ID }
   | { name: 'create'; parent: ID | null }
-  | { name: 'profile' | 'service'; id: ID }
+  | { name: 'profile' | 'service' | 'environment'; id: ID }
   | { name: 'record'; owner?: ID }
   | { name: 'settings' }
   | { name: 'processes' }
@@ -36,6 +36,7 @@ export type Modal =
   | { name: 'preapproval'; treeId: ID }
   | {
       name: 'interactive'
+      environmentId?: ID
       backend?: Cli
       project?: Project
       mode?: 'login' | 'api'
@@ -255,9 +256,16 @@ export function usePonds() {
         setError(reply.error)
         return
       }
-      if (!('id' in reply) || (request.op === 'open_interactive' && reply.id !== null) ||
-        (request.op === 'confirm_project_trust' && reply.id !== request.projectId)) throw Error()
-      id = reply.id
+      const acknowledgement = request.op === 'start_environment' || request.op === 'stop_environment' ||
+        request.op === 'import_environment' || request.op === 'delete_environment'
+      if (!('id' in reply)) {
+        if (!acknowledgement) throw Error()
+        id = null
+      } else {
+        if ((request.op === 'open_interactive' && reply.id !== null) ||
+          (request.op === 'confirm_project_trust' && reply.id !== request.projectId)) throw Error()
+        id = reply.id
+      }
       await refresh()
     } catch {
       setError(
@@ -273,6 +281,11 @@ export function usePonds() {
     }
     // Keep the settings sheet and its scroll position after inline changes.
     if (request.op === 'set_web_preferences') return
+    if (request.op === 'create_environment' || request.op === 'start_environment' ||
+      request.op === 'stop_environment' || request.op === 'import_environment') {
+      done?.(id)
+      return
+    }
     setModal(null)
     setNotice(message)
     done?.(id)

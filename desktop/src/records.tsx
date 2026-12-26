@@ -328,6 +328,7 @@ function TaskDetails({ t, change }: { t: Task; change: (id: ID) => void }) {
       <dl>
         <dt>执行助手</dt>
         <dd>{who(t.assistantId)}</dd>
+        {t.environmentId && <><dt>执行位置</dt><dd>Linux 专属环境 · {t.environmentId}</dd></>}
         <dt>发起者</dt>
         <dd>{t.initiatorId && '助手 · '}{who(t.initiatorId)}</dd>
         {t.backend === 'responses' && (
@@ -340,6 +341,7 @@ function TaskDetails({ t, change }: { t: Task; change: (id: ID) => void }) {
             <dd>{t.project === undefined ? '暂无项目授权记录' : t.project
               ? '项目任务 · 仅本次任务树 · ' + (events.some((e) => e.kind === 'project')
                 ? '本级操作见执行记录' : '本级暂无项目操作记录')
+              : t.environmentId ? '本次未授权工作区。发送下一项任务时，选择虚拟机内的 /workspace 并确认授权。'
               : '本次未授权项目。若需访问本机目录，请为新任务点「选择项目」，选择一个或多个文件夹并确认授权。旧任务不会重跑。'}</dd>
           </>
         )}

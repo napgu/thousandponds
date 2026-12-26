@@ -1,0 +1,19 @@
+dialog.environment-dialog { width: min(560px,94vw); max-height: 94dvh }
+.environment-dialog > * { flex: none }
+.environment-dialog h2, .vm-quotas span { display: flex; align-items: center; gap: 8px }
+.environment-dialog code { overflow-wrap: anywhere; font-weight: normal; user-select: all }
+.environment-dialog details { border-top: 1px solid var(--line); padding-top: 14px }
+.environment-dialog details > * + * { margin-top: 12px }
+.environment-dialog summary { color: var(--green); font-weight: 550; cursor: pointer }
+.vm-prerequisites summary span { display: block; font-size: 12px; font-weight: normal; margin-top: 4px; color: var(--muted) }
+.vm-prerequisites ol { padding-left: 22px; line-height: 1.7; font-size: 13px; overflow-wrap: anywhere }
+.vm-prerequisites li { margin-bottom: 6px }
+.vm-status { display: grid; gap: 10px }
+.vm-quotas { display: grid; gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); font-size: 13px }
+.vm-quotas span { flex-wrap: wrap; gap: 5px }
+.vm-delete summary { color: #a43f35 }
+.vm-transfer input[type=file] { height: auto; padding-block: 7px }
+@media (max-width: 390px) {
+  .vm-quotas { gap: 6px; font-size: 12px }
+  .vm-quotas svg { display: none }
+}

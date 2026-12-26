@@ -2,10 +2,39 @@ import { version as codexVersion } from '../../scripts/codex.json'
 export type ID = string
 export type Cli = 'codex' | 'claude' | 'opencode'
 export type CodexSource = 'bundled' | 'local'
+export type EnvironmentSpec = {
+  accelerator: 'kvm' | 'whpx' | 'tcg'
+  cpus: number
+  memoryMib: number
+  diskGib: number
+  template: 'debian13' | 'debian13-shell'
+}
+export type Environment = EnvironmentSpec & {
+  id: ID
+  assistantId: ID
+  state: 'starting' | 'running' | 'stopped' | 'error'
+  error?: string | null
+  pid?: number | null
+  codexSource?: CodexSource | null
+}
+export type EnvironmentHost = {
+  platform: 'linux' | 'windows' | 'unsupported'
+  qemu: boolean
+  image: boolean
+  hardware: boolean
+  detail: string
+}
+type EnvironmentRequest =
+  | ({ op: 'create_environment'; assistantId: ID; confirmed: true; trustedTest?: true } & EnvironmentSpec)
+  | { op: 'start_environment' | 'stop_environment'; environmentId: ID }
+  | { op: 'delete_environment'; environmentId: ID; confirmId: string }
+  | { op: 'import_environment'; environmentId: ID; path: string; content: string; authorized: true }
+  | { op: 'export_environment'; environmentId: ID; path: string; authorized: true }
 export const codexModes = { auto_review: '自动审核', manual: '手动审批', full_access: 'Full Access' }
 export type CodexMode = keyof typeof codexModes
 export type Project = {
   id: ID
+  environmentId?: ID
   path: string
   paths: string[]
   pendingTrust: string[]
@@ -36,6 +65,7 @@ export type ReviewHistory = Pick<ProjectApproval,
   'id' | 'kind' | 'taskId' | 'treeId' | 'rootId' | 'action' | 'policy' | 'risk' | 'reviews'
 > & { outcome: string }
 export type CodexProcess = {
+  environmentId?: ID | null
   cliVersion?: string | null
   projectRootCount?: number | null
   id: number
@@ -103,6 +133,7 @@ type TerminalRequest = import('./terminalProtocol').TerminalRequest
 type TerminalReply = import('./terminalProtocol').TerminalReply
 
 export type Command =
+  | EnvironmentRequest
   | TerminalRequest
   | UpdateRequest
   | CredentialRequest
@@ -128,6 +159,7 @@ export type Command =
   | { op: 'bind_service'; assistantId: ID; serviceId: ID | null }
   | {
       op: 'submit'
+      environmentId?: ID
       assistantId: ID
       serviceId: ID
       authorized: true
@@ -161,6 +193,7 @@ export type Command =
 
 export type Reply =
   | TerminalReply
+  | { ok: true; content: string }
   | { ok: true; connectionId: ID; redirectOrigin: string }
   | { ok: true; connectModels: string[] | null }
   | { ok: true; models: string[] }
@@ -172,6 +205,8 @@ export type Reply =
   | { ok: false; error: string } // 可读中文。IPC 连接中断也可能 reject，不自动补发写操作
 
 export type Snapshot = {
+  environments?: Environment[]
+  environmentHost?: EnvironmentHost
   codexVersion?: string
   webPreferences?: { ctrlToSend: boolean; defaultDelegation: boolean }
   webFeatures?: {
@@ -211,9 +246,10 @@ export type Snapshot = {
     configured: boolean
     createdAt: number
   }[]
-  sessions: { id: ID; assistantId: ID; serviceId: ID; createdAt: number }[]
+  sessions: { id: ID; assistantId: ID; serviceId: ID; createdAt: number; environmentId?: ID | null }[]
   tasks: {
     id: ID
+    environmentId?: ID | null
     rootId: ID
     assistantId: ID
     initiatorId: ID | null
@@ -253,7 +289,7 @@ export type Assistant = Snapshot['assistants'][number]
 export type Service = Snapshot['services'][number]
 export type Memory = Snapshot['memories'][number]
 export type Task = Snapshot['tasks'][number]
-export type Write = Exclude<Command, { op: 'snapshot' | 'fetch_models' | 'pick_project' } | UpdateRequest | CredentialRequest | ConnectRequest | TerminalRequest>
+export type Write = Exclude<Command, { op: 'snapshot' | 'fetch_models' | 'pick_project' | 'export_environment' } | UpdateRequest | CredentialRequest | ConnectRequest | TerminalRequest>
 
 export const codexNames = { bundled: '内置 Codex', local: '本机 Codex' }
 export const agentEngine = (source: CodexSource) => codexNames[source] + ' ' + codexVersion
@@ -295,5 +331,9 @@ export const dateTime = (ms: number) =>
     minute: '2-digit',
   }).format(ms)
 export const shortId = (id: ID) => id.slice(-8)
+export const executionPlace = (id?: ID | null) => id ? '专属环境 · ' + shortId(id) : '本机'
+export const environmentOf = (snapshot: Snapshot, assistantId: ID) =>
+  snapshot.environments?.find((env) => env.assistantId === assistantId)
+export const vmStates = { starting: '启动中', running: '运行中', stopped: '已停止', error: '启动异常' }
 export const describe = (a: Assistant) =>
   `${a.name}${a.deletedAt !== null ? '（已删除）' : ''} · ${shortId(a.id)}`

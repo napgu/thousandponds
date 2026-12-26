@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixture'
+import { test, expect, expectOnlySession } from './fixture'
 import { choose, combo, expectOptions } from './choices'
 
 const btn = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
@@ -228,7 +228,7 @@ test('获取模型、补充自定义模型、切换全局默认，创建和编�
   await btn(p, '保存并绑定').click()
   await expect(btn(p, '模型服务')).toContainText('other-2')
   await send(p, '检查自定义模型')
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 
   await providers(p)
   await expect(card(p, '服务乙').getByRole('button', { name: '删除' })).toBeDisabled()
@@ -510,7 +510,7 @@ for (const [tool, provider, mode] of [
     await expect(p.locator('.task-info')).toContainText(text)
     await expect(p.locator('.task-info img')).toHaveCount(0)
     await expect(p.locator('body')).not.toContainText(synthetic)
-    expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+    await expectOnlySession(p)
     await btn(p, '助手').click()
     await choose(combo(p, '执行方式'), mode)
     await p.getByLabel('任务文本').fill('再发一次')
@@ -673,7 +673,7 @@ test('项目先确认信任，取消不执行，刷新后可查看和撤销，�
   await expect(p.locator('.history article')).toHaveCount(0)
   await btn(p, '更换项目').click()
   await trustDirectory(p, 'demo')
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 })
 
 async function submitProject(p: Page, prompt: string, firstUse = false) {
@@ -735,7 +735,7 @@ test('普通项目任务通过目录选择和逐项审批写入，移除项目�
   await last.getByRole('button', { name: '取消任务' }).click()
   await expect(last).toContainText('已取消')
   await expect(requests).toHaveCount(0)
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 })
 
 test('默认自动审核直接写入第二个非 Git 目录，下一次任务不继承目录', async ({ app: p }) => {
@@ -863,7 +863,7 @@ test('三层询问经源泉汇总，刷新后答复恢复原叶子，不混用�
   await expect(task.locator('.review-records')).toContainText(receipt)
   await expect(task.locator(':scope > ol')).toContainText(receipt)
   await expect(task.locator('.review-records')).not.toContainText('导出 currentName')
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 })
 
 test('完全自主仅覆盖本次任务树的技术判断，下一次询问可拒绝且不能代替审批', async ({ app: p }) => {

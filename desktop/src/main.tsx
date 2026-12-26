@@ -24,7 +24,7 @@ import {
 import { dateTime, describe, unfinished, type Assistant } from './ipc'
 import { AppState, useApp, usePonds } from './state'
 import { Avatar, Empty, Jump, Landscape, Status } from './shared'
-import { browser, logout, startSession } from './transport'
+import { logout, startSession } from './transport'
 import { ProviderPage } from './providers'
 import { Workspace } from './workspace'
 import { MemoryPage, ProcessPage, TaskPage } from './records'
@@ -155,7 +155,7 @@ function Sidebar() {
           {offline ? '已断开' : snapshot.workerRunning ? '运行中' : '已停止'}
         </small>
       </button>
-      {browser && <Logout />}
+      <Logout />
     </aside>
   )
 }
@@ -328,7 +328,7 @@ function App() {
             重新连接
           </button>
         )}
-        {browser && <Logout />}
+        <Logout />
       </main>
     )
   const current = view.name === 'assistant' && byId.get(view.id)
@@ -389,8 +389,6 @@ function showStatus(message: string) {
   )
 }
 
-if (browser) {
-  void startSession(showStatus).then((ready) => {
-    if (ready) root.render(<App />)
-  })
-} else root.render(<App />)
+void startSession(showStatus).then((ready) => {
+  if (ready) root.render(<App />)
+})

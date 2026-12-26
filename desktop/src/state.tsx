@@ -1,4 +1,4 @@
-import { browser, dispatch } from './transport'
+import { dispatch } from './transport'
 import { useUpdates } from './updates'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import {
@@ -72,7 +72,7 @@ function initialView(): View {
     typeof key.taskId === 'string' && Number.isSafeInteger(key.startedAt)) {
     return { name: 'process', id: key.id, taskId: key.taskId, startedAt: key.startedAt }
   }
-  if (browser && key) {
+  if (key) {
     const id = typeof key.id === 'string' ? key.id : undefined
     const owner = typeof key.owner === 'string' ? key.owner : undefined
     if (key.name === 'assistant' && id) {
@@ -94,7 +94,7 @@ export function usePonds() {
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState('')
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const installed = !browser || snapshot?.webFeatures?.installed === true
+  const installed = snapshot?.webFeatures?.installed === true
   const updater = useUpdates(installed && modal?.name === 'settings')
   const [localPreferences, setLocalPreferences] = useState(loadPreferences)
   const [savingPreferences, setSavingPreferences] = useState<Preferences | null>(null)
@@ -135,9 +135,7 @@ export function usePonds() {
           setOffline('')
         } else setOffline('后台未返回兼容的水域数据。请确认网页服务和执行端使用相同版本。')
       })
-      .catch(() => setOffline(browser
-        ? '无法连接本机后台。页面会自动重试。若网页服务已重启，请从启动器重新打开网页，或使用独立服务的新链接。'
-        : '无法连接本机后台，请从千潭阁桌面应用打开。'))
+      .catch(() => setOffline('无法连接本机后台。页面会自动重试。若网页服务已重启，请从启动器重新打开网页，或使用独立服务的新链接。'))
       .finally(() => {
         polling.current = null
       })
@@ -187,11 +185,7 @@ export function usePonds() {
     setError('')
     setModal(null)
     try {
-      if (browser) {
-        if (JSON.stringify(next) !== JSON.stringify(view)) window.history.pushState(next, '')
-      } else if (view.name === 'process' || next.name === 'process') {
-        window.history.replaceState(next.name === 'process' ? next : null, '')
-      }
+      if (JSON.stringify(next) !== JSON.stringify(initialView())) window.history.pushState(next, '')
     } catch {
       // Navigation still works in memory when history writes are restricted.
     }
@@ -199,11 +193,12 @@ export function usePonds() {
   }
 
   useEffect(() => {
-    if (!browser) return
+    // A session selected in the workspace can differ from the original link.
+    const current = initialView()
     function restore() {
       // Never restore an approval or change the target of an in-flight operation.
       if (lock.current || modal) {
-        try { history.pushState(view, '') } catch { /* History may be unavailable. */ }
+        try { history.pushState(current, '') } catch { /* History may be unavailable. */ }
         if (!lock.current) show(null)
         return
       }
@@ -213,7 +208,7 @@ export function usePonds() {
     }
     window.addEventListener('popstate', restore)
     return () => window.removeEventListener('popstate', restore)
-  }, [view, modal])
+  }, [view, modal, busy])
   async function pickProject(select: (project: Project) => void, previousProjectId?: ID) {
     if (lock.current || offline) return
     lock.current = true

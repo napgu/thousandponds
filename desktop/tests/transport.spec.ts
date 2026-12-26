@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import type { Command, Snapshot } from '../src/ipc'
-import { connect } from './fixture'
+import { connect, expectOnlySession } from './fixture'
 import { choose, combo, expectOptions } from './choices'
 
 function sample(): Snapshot {
@@ -727,7 +727,7 @@ test('Codex 进程详情实时显示退出码和失败原因，不带入任务�
   await page.keyboard.press('Escape')
   await expect(entry.locator('b')).toHaveCount(0)
   await expect(page.getByLabel('任务文本')).toHaveValue('未发送的草稿')
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(page)
   const run = page.locator('.tree .process-link')
   await expect(run).toContainText('失败')
   await run.click()
@@ -1016,7 +1016,7 @@ test('每次项目发送须单独确认，身份变化或回执丢失时不代�
     serviceId: 'v2', authorized: true, projectId: project.id, projectAuthorized: true,
     codexMode: 'auto_review', assistantInteraction: true,
   }])
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(page)
 })
 
 test('窄窗开合资料栏保留多目录，Full Access 绑定本次目录和独立确认，提交不携带原始路径', async ({ page }) => {
@@ -1111,7 +1111,7 @@ test('窄窗开合资料栏保留多目录，Full Access 绑定本次目录和�
       authorized: true, projectId: 'both', projectAuthorized: true, codexMode: 'full_access',
       assistantInteraction: false, fullAccessConfirmed: true },
   ])
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(page)
 })
 
 test('审批只绑定打开的单项请求，轮询、并发和失效都不会切换批准对象', async ({ page }) => {

@@ -321,7 +321,7 @@ function Settings() {
           </label>
           <small>
             助手模型服务在启动进程时选用此来源。{snapshot.cliTextSupported && 'Codex 单次文本任务在提交时固定来源。'}
-            校验失败时停止，授权和计费方式不变。网页终端可单独选择内置或本机 Codex，系统终端需本机安装原版 CLI。
+            校验失败时停止，授权和计费方式不变。网页终端可单独选择 Codex 来源。系统终端中的 Codex 沿用上方来源，Claude Code 和 OpenCode 需本机安装。
           </small>
           <label className="check">
             <input
@@ -334,7 +334,7 @@ function Settings() {
           </label>
           <small>可在创建或绑定模型时单独调整，已绑定的助手不受影响。</small>
           {savingPreferences && <small role="status">正在保存偏好设置…</small>}
-          <button className="rail-action" aria-label="供应商设置" onClick={() => go({ name: 'providers' })}>
+          <button className="rail-action" aria-label="供应商设置" disabled={savingPreferences} onClick={() => go({ name: 'providers' })}>
             <Server size={16} />
             供应商设置
             <small className="cut">{provider ? provider.name + ' · ' + provider.defaultModel : '添加供应商'}</small>
@@ -435,7 +435,7 @@ function Body({ modal }: { modal: Modal }) {
 }
 
 export function Dialogs({ modal }: { modal: Modal }) {
-  const { show, error, offline, refresh } = useApp()
+  const { show, error, offline, refresh, savingPreferences } = useApp()
   const dialog = useRef<HTMLDialogElement>(null)
   // Close before unmount so the browser can return focus to the trigger.
   useLayoutEffect(() => {
@@ -473,7 +473,7 @@ export function Dialogs({ modal }: { modal: Modal }) {
         show(null)
       }}
     >
-      <button className="icon close" aria-label="关闭" onClick={() => show(null)}>
+      <button className="icon close" aria-label="关闭" disabled={savingPreferences} onClick={() => show(null)}>
         <X size={20} />
       </button>
       <Body modal={modal} />

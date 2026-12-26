@@ -58,20 +58,37 @@ export function start(gateway?: { port: number; open: (authorization: string) =>
   }
 }
 
+const session = 'test-session'
+
+export async function expectOnlySession(page: Page) {
+  const storage = await page.evaluate(() => ({ local: { ...localStorage }, tab: { ...sessionStorage } }))
+  expect(storage).toEqual({ local: {}, tab: { 'thousandponds.web.session.v1': session } })
+}
+
+// Simulate the installed host's capabilities over the actual Web transport.
+// No desktop globals, private page bindings or bypass of ticket exchange.
 export async function connect(page: Page, send: (request: Command) => Promise<Reply>) {
-  await page.exposeFunction('fixture', send)
-  await page.addInitScript(() => {
-    const host = window as unknown as { fixture: (request: Command) => Promise<Reply> }
-    Object.assign(window, {
-      __TAURI_INTERNALS__: {
-        invoke: (name: string, body: { request: Command }) => {
-          if (name !== 'dispatch') throw Error()
-          return host.fixture(body.request)
-        },
-      },
-    })
+  await page.route('**/api/v1/session', async route => {
+    expect(route.request().postDataJSON()).toEqual({ ticket: 'isolated' })
+    await route.fulfill({ json: { token: session } })
   })
-  await page.goto('/')
+  await page.route('**/api/v1/commands', async route => {
+    const request = route.request()
+    expect(request.headers().authorization).toBe('Bearer ' + session)
+    let reply: Reply
+    try {
+      reply = await send(request.postDataJSON())
+    } catch {
+      return route.abort()
+    }
+    if (reply.ok && 'snapshot' in reply && !reply.snapshot.webFeatures) {
+      reply = { ...reply, snapshot: { ...reply.snapshot, webFeatures: {
+        installed: true, nativeTerminal: true, terminal: false, fullAccess: true, projectPicker: true,
+      } } }
+    }
+    await route.fulfill({ json: reply })
+  })
+  await page.goto('/#ticket=isolated')
 }
 
 export const test = base.extend<{ app: Page }>({

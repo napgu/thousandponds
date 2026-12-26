@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowUp,
   BookOpen,
@@ -24,7 +24,6 @@ import { Select } from './select'
 import { useApp } from './state'
 import { Avatar, Jump, PageTitle } from './shared'
 import { Conversation } from './conversation'
-import { browser } from './transport'
 import { projectPaths } from './project'
 
 export function Workspace({ assistant: a, selected }: { assistant: Assistant; selected?: ID | null }) {
@@ -34,6 +33,15 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
   const [session, setSession] = useState<ID | null>(() =>
     selected === undefined ? (sessions.find((s) => s.serviceId === a.serviceId)?.id ?? null) : selected,
   )
+  // Session changes stay in the current history entry. Reloading must not switch
+  // a reply to the newest conversation, or carry a draft or authorization.
+  useLayoutEffect(() => {
+    try {
+      history.replaceState({ name: 'assistant', id: a.id, session }, '')
+    } catch {
+      // Selecting a session still works if the browser disallows history writes.
+    }
+  }, [a.id, session])
   const [submitted, track] = useState<ID | null>(null)
   // Keep the workspace mounted while resizing or toggling the inspector.
   const [details, setDetails] = useState(() => matchMedia('(min-width: 1081px)').matches)
@@ -59,7 +67,7 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
   const draft = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
   const cliText = snapshot.cliTextSupported
-  const fullAccess = !browser || snapshot.webFeatures?.fullAccess === true
+  const fullAccess = snapshot.webFeatures?.fullAccess === true
   const cli = backend !== 'responses'
   const provider = backend === 'claude' ? 'Anthropic' : 'OpenAI'
   const tasks = session ? snapshot.tasks.filter((t) => t.assistantId === a.id && t.sessionId === session) : []

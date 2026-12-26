@@ -610,6 +610,17 @@ dialog[aria-labelledby=processes-title] { width: min(552px,94vw) }
   .intro { padding: 24px; width: 78% }
   .start { margin-top: 26px }
 }
+@media (max-width: 640px), (max-height: 565px) {
+  .chat { min-height: min-content }
+  .chat :is(.history,.conversation) { min-height: 132px }
+  .compose-options { width: 100%; min-height: 36px; margin-bottom: 5px; display: flex; text-align: left }
+  .compose-options[aria-expanded=true] .push { transform: rotate(90deg) }
+  .compose-options[aria-expanded=false] + #task-options { display: none }
+}
+@media (max-height: 565px) {
+  .page.workspace { min-height: 400px }
+  .chat :is(.history,.conversation) { min-height: 88px }
+}
 @media (max-width: 640px) {
   .intro, .populated .intro { width: 100%; padding: 22px 18px 26px }
   .intro p { max-width: 85%; margin-bottom: 15px }
@@ -637,16 +648,11 @@ dialog[aria-labelledby=processes-title] { width: min(552px,94vw) }
   .workspace .avatar { width: 34px; height: 34px; font-size: 18px }
   .workspace .page-header h1 { font-size: 17px }
   .chat .chat-controls { padding: 6px 0; gap: 5px }
-  .chat { min-height: min-content }
-  .chat :is(.history,.conversation) { min-height: 132px }
   .chat .welcome { padding: 14px 0 }
   .chat .welcome h2 { font-size: 18px }
   .chat .ripples { display: none }
   .chat .compose { padding: 9px; margin-top: 5px }
   .chat .compose textarea { height: 52px; font-size: 16px }
-  .compose-options { width: 100%; min-height: 36px; margin-bottom: 5px; display: flex; text-align: left }
-  .compose-options[aria-expanded=true] .push { transform: rotate(90deg) }
-  .compose-options[aria-expanded=false] + #task-options { display: none }
   .compose .compose-actions { display: grid; grid-template-columns: minmax(0,1fr) auto }
   .compose-actions .shrink { justify-self: stretch; grid-area: 1 / 2 / auto / -1; max-width: 40vw }
   .compose-actions .project-pick { justify-self: start }

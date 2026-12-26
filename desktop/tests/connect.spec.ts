@@ -193,11 +193,6 @@ test('百川阁官方接入经浏览器确认、一次性兑换和模型发现�
       errors.push('授权页请求了意外地址')
       await route.abort()
     })
-    await page.route('**/*', (route) => {
-      if (new URL(route.request().url()).origin === baseURL) return route.continue()
-      errors.push('桌面页面发出了外部请求')
-      return route.abort()
-    })
     // Reproduce preview.9's stored endpoint and an existing assistant bound to it.
     const legacy = await runtime.dispatch({
       op: 'save_provider', id: null, protocol: 'openai', name: '百川阁', isDefault: true,
@@ -215,12 +210,21 @@ test('百川阁官方接入经浏览器确认、一次性兑换和模型发现�
     const before = await settings()
     expect(before.services).toMatchObject([{ providerId: legacy.id, url: legacyOrigin + '/v1/responses' }])
     expect(before.assistants[0].serviceId).toBe(before.services[0].id)
+    // Use the browser transport. The session and OS browser launch are synthetic,
+    // while the callback, grant exchange, model lookup and store run in Rust.
+    await page.route('**/*', (route) => {
+      if (new URL(route.request().url()).origin === baseURL) return route.continue()
+      errors.push('网页发出了外部请求')
+      return route.abort()
+    })
     await connect(page, async (request) => {
+      safe(request)
       const reply = await runtime.dispatch(request)
-      safe([request, reply])
+      safe(reply)
       if (reply.ok && 'connectionId' in reply) connectionId = reply.connectionId
       return reply
     })
+    expect(await page.evaluate(() => '__TAURI_INTERNALS__' in window)).toBe(false)
     await page.getByRole('button', { name: '全局设置' }).click()
     await page.getByRole('button', { name: '供应商设置' }).click()
     const oldCard = page.getByRole('article').filter({ hasText: '旧助手' })
@@ -295,6 +299,9 @@ test('百川阁官方接入经浏览器确认、一次性兑换和模型发现�
     expect(after.tasks).toEqual([])
     expect(after.services).toEqual(before.services)
     expect(after.assistants).toEqual(before.assistants)
+    safe(await page.evaluate(() => ({
+      url: location.href, route: history.state, local: { ...localStorage }, tab: { ...sessionStorage },
+    })))
     expect(launches).toHaveLength(4 + rejected.length)
     expect(calls).toEqual([
       ...rejected.map(() => 'POST /api/connect/exchange'),

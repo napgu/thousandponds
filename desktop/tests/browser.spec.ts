@@ -128,7 +128,7 @@ test('窄屏导航、浏览器历史和模型长列表可用键盘操作，选�
   expect(bridge.actions).toEqual([])
 })
 
-test('网页内配置供应商并选择项目，窄屏可查看系统权限、输入任务并核对授权', async ({ page, bridge }) => {
+async function createAssistant(page: Page) {
   await button(page, '全局设置').click()
   await button(page, '供应商设置').click()
   await button(page, '添加供应商').click()
@@ -140,13 +140,19 @@ test('网页内配置供应商并选择项目，窄屏可查看系统权限、�
   await button(page, '添加水系').click()
   await dialog(page).getByLabel('助手名称').fill('网页助手')
   await button(page, '创建助手').click()
+}
+
+test('网页内配置供应商并选择项目，窄屏可查看系统权限、输入任务并核对授权', async ({ page, bridge }) => {
+  await createAssistant(page)
   const draft = page.getByLabel('任务文本')
   await draft.fill('临时任务')
   await expectOptions(combo(page, 'Codex 审批模式'), ['自动审核', '手动审批'])
-  await page.setViewportSize({ width: 320, height: 568 })
-  await expect(draft).toHaveValue('临时任务')
-  await expect(button(page, '发送')).toBeInViewport({ ratio: 0.99 })
-  await expect(page.locator('.history')).toBeInViewport({ ratio: 0.99 })
+  for (const [width, height] of [[800, 480], [641, 480], [640, 480], [320, 568]]) {
+    await page.setViewportSize({ width, height })
+    await expect(draft).toHaveValue('临时任务')
+    await expect(button(page, '发送')).toBeInViewport({ ratio: 0.99 })
+    await expect(page.locator('.history')).toBeInViewport({ ratio: 0.99 })
+  }
   await button(page, '选择项目').click()
   const access = dialog(page).getByRole('region', { name: '系统权限预检' })
   await expect(access).toContainText('进入 允许 · 列出 未知 · 创建 拒绝')
@@ -214,4 +220,64 @@ test('安装包网页按执行端能力展示启动、凭证与更新，打开�
   await expect(button(page, '检查凭证库')).toBeEnabled()
   await expect(button(page, '检查更新')).toBeEnabled()
   expect(bridge.actions).toEqual(['update_status'])
+})
+
+test('偏好保存已确认但刷新尚未完成时，点一次关闭即可退出设置', async ({ page, bridge }) => {
+  await button(page, '全局设置').click()
+  const shortcut = combo(dialog(page), '发送快捷键')
+  let resume!: () => void
+  const hold = new Promise<void>(resolve => { resume = resolve })
+  // The write has returned, but the following read is still in flight.
+  await page.route('**/api/v1/commands', async route => {
+    if (route.request().postDataJSON().op === 'snapshot' && bridge.preferences.ctrlToSend) await hold
+    await route.fallback()
+  })
+  const snapshot = page.waitForRequest(r => r.url().endsWith('/api/v1/commands') &&
+    r.postDataJSON().op === 'snapshot' && bridge.preferences.ctrlToSend)
+  const close = button(page, '关闭')
+  try {
+    await choose(shortcut, /^Ctrl \+ Enter 发送/)
+    await snapshot
+    await expect(shortcut).toHaveText(/^Ctrl \+ Enter 发送/)
+    await expect(close).toBeDisabled()
+    await expect(button(page, '供应商设置')).toBeDisabled()
+  } finally {
+    resume()
+  }
+  await close.click()
+  await expect(dialog(page)).toBeHidden()
+  await button(page, '全局设置').click()
+  await expect(shortcut).toBeEnabled()
+  await expect(shortcut).toHaveText(/^Ctrl \+ Enter 发送/)
+  expect(bridge.actions).toEqual(['set_web_preferences'])
+})
+
+test('刷新保留所选会话和新会话状态，草稿不写入历史也不重发', async ({ page, bridge }) => {
+  await createAssistant(page)
+  const draft = page.getByLabel('任务文本')
+  const session = combo(page, '选择会话')
+  const articles = page.locator('.history article')
+  for (const prompt of ['第一条会话', '第二条会话']) {
+    await button(page, '新会话').click()
+    await draft.fill(prompt)
+    await draft.press('Enter')
+    await expect(articles).toContainText('本地测试应答：' + prompt)
+  }
+  await choose(session, /^第一条会话/)
+  await expect(articles).toContainText('第一条会话')
+  await draft.fill('尚未发送')
+  await button(page, '全局设置').click()
+  await page.goBack()
+  await expect(dialog(page)).toBeHidden()
+  expect(await page.evaluate(() => history.state)).toEqual({
+    name: 'assistant', id: expect.any(String), session: await session.getAttribute('data-value'),
+  })
+  await page.reload()
+  await expect(session).toContainText('第一条会话')
+  await expect(draft).toBeEmpty()
+  await expect(articles).toContainText('第一条会话')
+  await button(page, '新会话').click()
+  await page.reload()
+  await expect(session).toHaveText('新会话')
+  expect(bridge.actions.filter(op => op === 'submit')).toHaveLength(2)
 })

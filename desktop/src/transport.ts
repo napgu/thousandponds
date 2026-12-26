@@ -1,8 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
 import type { Command, Reply } from './ipc'
 
-// Transport selection only. The executor authorizes each operation independently.
-export const browser = !('__TAURI_INTERNALS__' in window)
 const sessionKey = 'thousandponds.web.session.v1'
 const openLink = '请从千潭阁启动器重新打开网页。独立运行时，在网页服务中输入 open 获取新链接。'
 let token = ''
@@ -130,7 +127,6 @@ export async function logout() {
 }
 
 export async function dispatch(request: Command): Promise<Reply> {
-  if (!browser) return invoke<Reply>('dispatch', { request })
   if (!token) throw Error()
   const { status, data } = await post('commands', request, token)
   if (!token) throw Error() // A response arrived after logout.

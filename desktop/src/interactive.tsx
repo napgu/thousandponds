@@ -5,7 +5,7 @@ import { agentEngine, clients, codexModes, codexNames, type Cli, type CodexMode,
 import { Select } from './select'
 import { DirectoryAccess, projectPaths } from './project'
 import { useApp } from './state'
-import { browser, closeTerminal, dispatch } from './transport'
+import { closeTerminal, dispatch } from './transport'
 import { LiveTerminal, useTerminalLaunch } from './terminal'
 import type { TerminalSession } from './terminalProtocol'
 
@@ -42,7 +42,7 @@ export function Interactive(props: Options) {
 function Launch({ initial, selected, initialMode, initialSource, initialPermission, attach }:
   Options & { attach: (session: TerminalSession) => void }) {
   const { busy, show, write, setError, snapshot, pickProject } = useApp()
-  const native = !browser || snapshot.webFeatures?.nativeTerminal === true
+  const native = snapshot.webFeatures?.nativeTerminal === true
   const web = snapshot.webFeatures?.terminal === true
   const [backend, choose] = useState<Cli>(initial ?? 'codex')
   const [mode, select] = useState<ConnectionMode>(initialMode ?? 'login')
@@ -60,6 +60,9 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
   const codex = inline && backend === 'codex'
   const full = codex && permission === 'full_access'
   const allowFull = snapshot.webFeatures?.fullAccess || (source === 'bundled' && selected?.terminalFullAccess)
+  // A new offer or source can invalidate the selected preset. Do not
+  // substitute another mode or show the raw wire value on a closed trigger.
+  const unavailableFull = full && !allowFull
   const headless = snapshot.webFeatures?.projectPicker === false
   const requiredGrant = inline && headless && selected && !spent
     ? checkConsoleOffer(selected, codex && source === 'bundled', full) : ''
@@ -198,10 +201,13 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
                 onChange={(value) => { revise(); setSource(value as CodexSource) }} />
             </div>
             <div>审批模式
-              <Select label="终端审批模式" disabled={disabled} value={permission}
-                options={Object.entries(codexModes)
-                  .filter(([value]) => value !== 'full_access' || allowFull)
-                  .map(([value, label]) => ({ value, label }))}
+              <Select label="终端审批模式" disabled={disabled} value={unavailableFull ? '' : permission}
+                options={[
+                  ...(unavailableFull ? [{ value: '', label: '请重选审批模式', disabled: true }] : []),
+                  ...Object.entries(codexModes)
+                    .filter(([value]) => value !== 'full_access' || allowFull)
+                    .map(([value, label]) => ({ value, label })),
+                ]}
                 onChange={(value) => { revise(); setPermission(value as CodexMode) }} />
             </div>
           </div>}
@@ -211,7 +217,8 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
                 <FolderOpen size={16} />{selected ? '重新选择项目' : '选择项目目录'}
               </button>
               {codex && !headless && selected && !spent && (
-                <button type="button" className="text" disabled={disabled} onClick={() => chooseProject(selected.id)}>
+                <button type="button" className="text" disabled={disabled || selected.paths.length >= 16}
+                  title="最多 16 个目录，不能重复或相互包含" onClick={() => chooseProject(selected.id)}>
                   添加目录
                 </button>
               )}
@@ -220,6 +227,14 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
               ? <DirectoryAccess project={selected} />
               : <bdi dir="ltr">{projectPaths(selected)}</bdi>)}
             {requiredGrant && <p role="status">{requiredGrant}</p>}
+            {headless && (!selected || spent || requiredGrant) && (
+              <details>
+                <summary>没有本机目录选择器，如何授权？</summary>
+                <p>如果已在启动时授权，请直接选择项目。否则，请在本机执行端控制台输入
+                  <code>terminal-project 目录绝对路径</code>，回到网页再选择项目。</p>
+                <p>这会允许领取目录的网页启动一次内置 Codex 终端，并可能使用已有登录。仅在可信会话中授权，适用于自动审核或手动审批。</p>
+              </details>
+            )}
             {spent && !starting && <p>此次选择已使用，请重新选择项目。</p>}
             {selected && !spent && selected.paths.length > 1 && (codex
               ? <p>第一个目录为工作目录，其余目录作为附加目录授权。</p>
@@ -228,7 +243,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
           <section className="warning">
             项目配置、插件和工具权限可能生效。工作目录不限制文件访问范围。工具可能多次发送项目内容并产生费用，请在终端逐次核对操作。
           </section>
-          {full && <label className="check warning">
+          {full && allowFull && <label className="check warning">
             <input type="checkbox" required disabled={disabled || !canStart} checked={fullConfirmed}
               onChange={(e) => { approve(false); confirmFull(e.target.checked) }} />
             我确认使用 Full Access，允许本次 Codex 访问项目外文件和网络，取消文件及网络沙箱限制和操作审批。

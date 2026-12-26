@@ -5,7 +5,6 @@ import {
 } from './ipc'
 import { Select } from './select'
 import { useApp, type Modal } from './state'
-import { browser } from './transport'
 
 // Make invisible direction overrides in filenames and source visible before approval.
 const escapeChar = (ch: string) => '\\u' + ch.codePointAt(0)!.toString(16).padStart(4, '0')
@@ -143,7 +142,7 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
       ? '请检查相对路径。不能含有隐藏项、通配符、首尾空格或末尾斜杠。'
       : ''
   const preapproval = { writePaths, commands: allowed, minutes }
-  const blocked = busy || (full && browser && snapshot.webFeatures?.fullAccess !== true) || (delegated && (!canDelegate || !!invalid))
+  const blocked = busy || (full && snapshot.webFeatures?.fullAccess !== true) || (delegated && (!canDelegate || !!invalid))
   function fillScope(all: boolean) {
     confirm(false)
     setPaths(all ? '.' : '')

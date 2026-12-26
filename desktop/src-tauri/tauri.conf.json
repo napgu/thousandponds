@@ -17,9 +17,9 @@
         "title": "千潭阁",
         "create": false,
         "width": 410,
-        "height": 292,
+        "height": 248,
         "minWidth": 340,
-        "minHeight": 264,
+        "minHeight": 240,
         "center": true,
         "devtools": false,
         "dragDropEnabled": false

@@ -1,8 +1,16 @@
 # 千潭阁桌面 IPC 契约
 
-> 当前安装版主窗口仅能 invoke `launch`，请求 `open` 或 `copy`。浏览器业务走[本机网页服务](网页主界面.md)的同源接口。下文的 `dispatch` 说明供旧版与隔离测试夹具对照。
+## 当前开发版
 
-唯一入口 `invoke<Reply>('dispatch', { request })`。Rust 从一个 JSON 值严格反序列化为内部标签 `op` 的 Request 枚举，拒绝未知字段并将解析失败统一映射为通用提示，避免反射输入。仅打包的本地主窗口 main 有该能力，拒绝远端、新窗口、任意路径、原始 SQL、shell、启动参数、读取密钥和调用者身份。UI 渲染纯文本。测试进程 `cargo run --locked -p thousandponds-runtime --example desktop_fixture` 在临时目录创建 SQLite，覆盖助手业务请求。交互式终端由桌面外壳单独处理，测试夹具不具备启动能力。stdin 每行一个 request（不包 {request}），stdout 每行一个 Reply。退出时清理。仅限测试替身，禁用真实网络、CLI、登录启动和钥匙串。
+安装版主窗口仅能调用 `launch`，请求 `open` 或 `copy`。已移除旧的 Tauri 业务命令。浏览器通过[本机网页服务](网页主界面.md#协议与迁移)换取会话，再经同源 `POST /api/v1/commands` 发送带 `op` 的 JSON。网页服务和执行端各自检查[命令与字段](../../crates/local/src/policy.rs)。完整类型见[网页请求与快照](../../desktop/src/ipc.ts)，终端另见[终端会话契约](网页交互终端.md#与引擎联调)。
+
+- `snapshot.webFeatures` 表示当前执行端的能力。有图形会话时，网页通过本机选择器选择项目，也能通过 `previousProjectId` 追加目录。无头运行时由操作者在执行端[预选目录或授权终端](本地执行端与网页服务.md#权限和平台)。浏览器不能指定任意文件系统路径。
+- `set_web_preferences` 保存发送快捷键和新助手默认授权。`snapshot.webPreferences` 从本机 SQLite 读取这两项偏好，切换网页端口后仍然有效。
+- [界面测试夹具](../../desktop/tests/fixture.ts)通过 Playwright 拦截网页会话和命令请求。部分用例将请求交给隔离的 Rust `desktop_fixture`，在临时 SQLite 运行助手业务。该进程的标准输入每行接收一个请求对象，标准输出每行返回一个回执。实际网页服务和安装包由[独立工作流](../../.github/workflows/web-migration.yml)验证。
+
+## 旧桌面版接口与字段
+
+以下内容保留旧版行为，供迁移对照。旧版唯一入口为 `invoke<Reply>('dispatch', { request })`。Rust 从一个 JSON 值严格反序列化为内部标签 `op` 的 Request 枚举，拒绝未知字段并将解析失败统一映射为通用提示，避免反射输入。仅打包的本地主窗口 main 有该能力，拒绝远端、新窗口、任意路径、原始 SQL、shell、启动参数、读取密钥和调用者身份。UI 渲染纯文本。
 
 ```ts
 type ID = string

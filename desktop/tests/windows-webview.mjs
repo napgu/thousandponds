@@ -1,6 +1,5 @@
 // Only the disposable Windows smoke harness enables the launcher endpoint.
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -105,19 +104,13 @@ try {
     await cli.click()
     await expect(dialog.getByRole('radio', { name: '保留登录' })).toBeChecked()
     const system = dialog.getByRole('radio', { name: '系统终端' })
-    // On a checkout with the PTY runtime, a missing location switch is a
-    // regression. Prior runtimes offer only the original system terminal.
-    if (existsSync(join(import.meta.dirname, '../../crates/runtime/src/interactive/pty.rs')))
-      await expect(system).toBeVisible()
-    const web = await system.isVisible()
-    if (web) {
-      await expect(dialog.getByRole('radio', { name: '当前网页' })).toBeChecked()
-      await expect(dialog.getByRole('radio', { name: 'Codex', exact: true })).toBeChecked()
-      await expect(start).toBeDisabled()
-      await expect(consent).toBeDisabled()
-      await expect(button('选择项目目录')).toBeEnabled()
-      await system.check()
-    }
+    await expect(system).toBeVisible()
+    await expect(dialog.getByRole('radio', { name: '当前网页' })).toBeChecked()
+    await expect(dialog.getByRole('radio', { name: 'Codex', exact: true })).toBeChecked()
+    await expect(start).toBeDisabled()
+    await expect(consent).toBeDisabled()
+    await expect(button('选择项目目录')).toBeEnabled()
+    await system.check()
     await expect(consent).not.toBeChecked()
     await expect(button('选择项目目录')).toBeDisabled()
     await expect(dialog.getByRole('radio', { name: '保留登录' })).toBeChecked()
@@ -126,7 +119,7 @@ try {
     await dialog.getByRole('radio', { name: '独立 API' }).check()
     await expect(consent).not.toBeChecked()
     await expect(button('选择项目目录')).toBeDisabled()
-    if (web && process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
+    if (process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
       await exerciseTerminal()
     } else {
       await button('取消').click()

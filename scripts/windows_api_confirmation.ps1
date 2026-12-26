@@ -1,4 +1,4 @@
-# Only invoked after Playwright verifies the independent API request on
+# Only invoked after Playwright verifies the precise terminal request on
 # the disposable NSIS test. Keep this file ASCII for Windows PowerShell.
 param([int]$AppId, [string]$Product, [string]$Title)
 
@@ -35,4 +35,4 @@ do {
   if ($dialog -ne [IntPtr]::Zero -and [ApiConfirmation]::Confirm($dialog, $proc.Id)) { exit 0 }
   Start-Sleep -Milliseconds 100
 } while ([DateTime]::UtcNow -lt $until)
-throw 'No active API confirmation on the installed process'
+throw 'No active terminal confirmation on the installed process'

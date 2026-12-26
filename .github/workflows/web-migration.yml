@@ -5,6 +5,7 @@ on:
       - .github/workflows/web-migration.yml
       - scripts/test_native_pty.py
       - scripts/test_linux_launcher.py
+      - scripts/test_windows_launcher.py
       - scripts/test_linux_update.py
       - scripts/linux_update_fixture.py
       - scripts/prepare_release.py

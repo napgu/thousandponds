@@ -226,8 +226,9 @@ class Terminal:
         assert not self.owner.post("commands", {"op": "terminal_read", "sessionId": self.id, "cursor": 0})["ok"]
 
 
-def setup_projects(tmp, upstream):
-    config, first, second = tmp / "config", tmp / "甲 folder", tmp / "乙 folder"
+def setup_projects(tmp, upstream, projects=None):
+    projects = projects or tmp
+    config, first, second = tmp / "config", projects / "甲 folder", projects / "乙 folder"
     for directory in (config, first, second):
         directory.mkdir()
     upstream.project = first

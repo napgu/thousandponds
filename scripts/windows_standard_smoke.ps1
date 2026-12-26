@@ -56,7 +56,7 @@ if ($Child) {
     }
     try {
         Write-Output 'PASS  Standard user installed the NSIS package under LocalAppData'
-        & "$PSScriptRoot\node.exe" "$PSScriptRoot\desktop\tests\windows-picker.mjs" --installed
+        & $env:PONDS_TEST_PYTHON -IBS "$PSScriptRoot\scripts\test_windows_launcher.py"
         if ($LASTEXITCODE) { throw 'Standard user launcher and browser picker check failed.' }
     } finally {
         Invoke-Setup $uninstall
@@ -106,8 +106,11 @@ try {
     Copy-Item -LiteralPath $PSCommandPath -Destination "$root\run.ps1"
     Copy-Item -LiteralPath $setup.FullName -Destination "$root\ponds-setup.exe"
     Copy-Item -LiteralPath (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source -Destination "$root\node.exe"
-    Copy-Item -LiteralPath "$PSScriptRoot\windows_picker.ps1" -Destination "$root\scripts"
-    foreach ($file in 'windows-browser.mjs', 'windows-picker.mjs') {
+    foreach ($file in 'windows_picker.ps1', 'windows_api_confirmation.ps1', 'codex.json',
+        'test_native_pty.py', 'test_windows_launcher.py') {
+        Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination "$root\scripts"
+    }
+    foreach ($file in 'windows-browser.mjs', 'windows-picker.mjs', 'native-pty.mjs') {
         Copy-Item -LiteralPath "$desktop\tests\$file" -Destination "$root\desktop\tests"
     }
     foreach ($package in '@playwright\test', 'playwright', 'playwright-core') {
@@ -133,6 +136,7 @@ try {
         $start.Environment[$key] = [Environment]::GetEnvironmentVariable($key)
     }
     $start.Environment['USERNAME'] = $name
+    $start.Environment['PONDS_TEST_PYTHON'] = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
     $start.Environment['USERDOMAIN'] = $env:COMPUTERNAME
     $start.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0;$env:ProgramFiles\Git\cmd;$PSHOME"
     foreach ($arg in '-NoProfile', '-NonInteractive', '-File', "$root\run.ps1", '-ConfirmDisposable', '-Child') {

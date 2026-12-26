@@ -1,13 +1,14 @@
-// Run only on a disposable GitHub Windows VM. No injected IPC, provider request or task.
+// Disposable GitHub Windows VM. The installed test has a loopback-only CLI fixture.
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect } from '@playwright/test'
 import { openBrowser, selectFolder } from './windows-browser.mjs'
+import { exerciseTerminal } from './native-pty.mjs'
 
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
     process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
@@ -30,9 +31,10 @@ const exe = installed
 if (!existsSync(exe)) throw Error('Missing test launcher')
 const docs = join(process.env.USERPROFILE, 'Documents')
 await mkdir(docs, { recursive: true })
-const root = await mkdtemp(join(docs, 'ponds-picker-'))
-const plain = join(root, '普通 目录')
-const repo = join(root, 'Git 项目')
+const fixture = installed ? JSON.parse(readFileSync(0, 'utf8')) : null
+const root = installed ? null : await mkdtemp(join(docs, 'ponds-picker-'))
+const plain = installed ? fixture.first : join(root, '普通 目录')
+const repo = installed ? fixture.second : join(root, 'Git 项目')
 const child = join(plain, '历史 子目录')
 let app, browser, page
 
@@ -76,7 +78,7 @@ async function stop() {
 
 try {
   // Reproduce the inherited Users Modify rule that blocked the .13 picker.
-  await run('icacls.exe', [root, '/grant', '*S-1-5-32-545:(OI)(CI)(M)'])
+  if (!installed) await run('icacls.exe', [root, '/grant', '*S-1-5-32-545:(OI)(CI)(M)'])
   await mkdir(child, { recursive: true })
   await run('git', ['init', '--quiet', repo])
   await launch()
@@ -127,6 +129,32 @@ try {
   await pick('选择项目', child)
   await pick('添加目录', repo, null, `@1  ${child}\n@2  ${repo}`)
   await button('移除项目').click()
+  if (installed) {
+    // Use the real native picker again. The same trusted roots must be
+    // accepted after restart without creating any new trust records.
+    await page.setViewportSize({ width: 1460, height: 980 })
+    const opening = page.waitForRequest(r => r.method() === 'POST' &&
+      r.url() === new URL('/api/v1/commands', page.url()).href && r.postDataJSON().op === 'terminal_open',
+    { timeout: 60_000 })
+    opening.catch(() => {})
+    await exerciseTerminal(page, fixture, {
+      async pick(action, path) {
+        await dialog.getByRole('button', { name: action, exact: true }).click()
+        await selectFolder(app.pid, path)
+        await expect(dialog.getByLabel('系统权限预检').locator('code'))
+          .toHaveText(path === plain ? [plain] : [plain, repo], { timeout: 10_000 })
+      },
+      async confirm() {
+        expect((await opening).postDataJSON()).toEqual({
+          op: 'terminal_open', authorized: true, backend: 'codex', source: 'bundled', mode: 'login',
+          projectId: expect.any(String), codexMode: 'auto_review', cols: 80, rows: 24,
+        })
+        await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-File',
+          join(import.meta.dirname, '../../scripts/windows_api_confirmation.ps1'),
+          String(app.pid), '千潭阁', '千潭阁 · 本机确认'], { timeout: 25_000 })
+      },
+    })
+  }
   await button('全局设置').click()
   const trusted = page.getByRole('region', { name: '已信任的项目目录' })
   await expect(trusted.locator('bdi')).toHaveCount(2)
@@ -137,5 +165,5 @@ try {
   console.log('PASS  Launcher, system browser, inherited trust and revocation')
 } finally {
   await stop()
-  await rm(root, { recursive: true, force: true, maxRetries: 5 })
+  if (root) await rm(root, { recursive: true, force: true, maxRetries: 5 })
 }

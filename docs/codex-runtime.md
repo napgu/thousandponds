@@ -70,7 +70,7 @@ type Output = {ok: true, data: string, nextCursor: number, exited: boolean, trun
 
 ## 浏览器整合验收
 
-合入支持网页终端的界面后，先构建前端，再构建两个本机程序，保证可执行文件旁有完整的 `codex-agent`。安装 `desktop/package-lock.json` 锁定的依赖，将 `CHROMIUM_PATH` 设为测试用的 Chromium 或 Chrome。使用可启动原生沙箱的普通用户，在仓库根目录执行以下命令。
+安装 `desktop/package-lock.json` 锁定的依赖，先构建前端，再构建两个本机程序，保证可执行文件旁有完整的 `codex-agent`。将 `CHROMIUM_PATH` 设为测试用的 Chromium 或 Chrome。使用可启动原生沙箱的普通用户，在仓库根目录执行以下命令。
 
 ```sh
 python3 -IB scripts/test_native_pty.py target/debug --browser

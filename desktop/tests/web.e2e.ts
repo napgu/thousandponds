@@ -71,12 +71,17 @@ const test = base.extend<{ services: Services }>({
     const root = mkdtempSync(join(tmpdir(), 'ponds-web-'))
     const processes: ReturnType<typeof start>[] = []
     const errors: string[] = []
-    page.on('pageerror', e => errors.push(e.message))
-    let origin: string | undefined
-    page.on('request', req => {
-      origin ??= new URL(req.url()).origin
-      if (new URL(req.url()).origin !== origin) errors.push('存在非同源请求')
-    })
+    function watch(tab: Page) {
+      // A new launcher ticket may point to a different local port.
+      let origin: string | undefined
+      tab.on('pageerror', e => errors.push(e.message))
+      tab.on('request', req => {
+        origin ??= new URL(req.url()).origin
+        if (new URL(req.url()).origin !== origin) errors.push('存在非同源请求')
+      })
+    }
+    watch(page)
+    page.context().on('page', watch)
     try {
       await use({
         root, profile: join(root, 'profile'),
@@ -264,12 +269,12 @@ test('无桌面启动、会话边界、单写者、断开重连与退出', async
   await next.stop()
 })
 
-test('共享目录取消与信任、离线逐项审批、正式执行端重启后 Git 子目录继承和撤销', async ({ page, services: { run, profile, root } }) => {
+test('共享目录取消与信任、关闭网页后恢复离线审批、正式执行端重启后 Git 子目录继承和撤销', async ({ page, services: { run, profile, root } }) => {
   const data = join(profile, 'local-v1')
   const { plain, git, file } = sharedProject(root)
   const offline = run(fixture, profile)
   const server = run(web, '--data-dir', data)
-  const command = await login(page, await server.link())
+  let command = await login(page, await server.link())
   await button(page, '全局设置').click()
   await button(page, '供应商设置').click()
   await expect(button(page, '一键接入百川阁')).toBeEnabled()
@@ -305,17 +310,16 @@ test('共享目录取消与信任、离线逐项审批、正式执行端重启�
   expect((await (await command({ op: 'review_project', id: 'unknown', approved: true })).json()).ok).toBe(false)
 
   const draft = page.getByLabel('任务文本')
-  const last = page.locator('.history article').last()
   await draft.fill('整理计划')
   await button(page, '发送').click()
-  await expect(last).toContainText('离线应答：整理计划')
+  await expect(page.locator('.history article').last()).toContainText('离线应答：整理计划')
   const mode = combo(page, 'Codex 审批模式')
   await expectOptions(mode, view.webFeatures.fullAccess ? ['自动审核', '手动审批', 'Full Access'] : ['自动审核', '手动审批'])
   await choose(mode, '手动审批')
   await draft.fill('修改项目')
   await offline.project(plain)
   const { project } = await clickCommand(button(page, '选择项目'), 'pick_project')
-  const trust = page.getByRole('dialog', { name: '信任项目目录？' })
+  let trust = page.getByRole('dialog', { name: '信任项目目录？' })
   await expect(trust.locator('bdi')).toHaveText(plain)
   expect(project.pendingTrust).toEqual([plain])
   const confirm = { op: 'confirm_project_trust', projectId: project.id }
@@ -341,7 +345,24 @@ test('共享目录取消与信任、离线逐项审批、正式执行端重启�
   const grant = button(page, '授权并发送')
   await expect(grant).toBeDisabled()
   await page.getByRole('dialog').getByRole('checkbox').check()
-  await grant.click()
+  const submitted = await clickCommand(grant, 'submit')
+  await expect(page.locator('.project-requests').getByRole('button', { name: /写入 main.js/ })).toBeVisible()
+  const pending = (await (await command(snapshot)).json()).snapshot.projectApprovals
+  expect(pending).toMatchObject([{ id: expect.any(String), taskId: submitted.id }])
+
+  // Close the only tab with a live request awaiting the owner's approval.
+  // A fresh ticket must recover the same request, without authorizing or replaying it.
+  const context = page.context()
+  await page.close()
+  expect(context.pages()).toHaveLength(0)
+  page = await context.newPage()
+  command = await login(page, await server.link(true))
+  const resumed = (await (await command(snapshot)).json()).snapshot
+  expect(resumed.tasks).toHaveLength(2)
+  expect(resumed.projectApprovals).toMatchObject([{ id: pending[0].id, taskId: submitted.id }])
+  await button(page, '网页助手').click()
+  trust = page.getByRole('dialog', { name: '信任项目目录？' })
+  const last = page.locator('.history article').last()
   await page.locator('.project-requests').getByRole('button', { name: /写入 main.js/ }).click()
   expect(readFileSync(file, 'utf8')).toBe('export default 17;\n')
   await button(page, '仅批准这一次').click()

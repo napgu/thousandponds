@@ -4,6 +4,7 @@ on:
     paths:
       - .github/workflows/web-migration.yml
       - scripts/test_native_pty.py
+      - scripts/test_linux_launcher.py
       - scripts/windows_update*
       - Cargo.*
       - crates/**
@@ -106,6 +107,9 @@ jobs:
             Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
           } else { (Get-Command google-chrome).Source }
           node desktop/tests/browser-pty.mjs target/local
+      - name: Create, modify and read a random file in the Windows workspace sandbox
+        if: runner.os == 'Windows' && matrix.package == 'local'
+        run: python -IB scripts/test_native_pty.py target/local --preset manual
       - name: Prepare the disposable Linux desktop and input methods
         if: matrix.package == 'appimage'
         run: |
@@ -124,6 +128,9 @@ jobs:
         run: |
           install -m755 target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/ThousandPonds.AppImage"
           bash scripts/test_appimage_ime.sh "$RUNNER_TEMP/ThousandPonds.AppImage"
+      - name: Open the registered browser and edit real files via the installed GTK picker and Codex
+        if: matrix.package == 'appimage'
+        run: python -IB scripts/test_linux_launcher.py "$RUNNER_TEMP/ThousandPonds.AppImage"
       - name: Exercise the installed launcher, Chrome, directory picker, local confirmation and uninstall
         if: matrix.package == 'nsis'
         shell: pwsh

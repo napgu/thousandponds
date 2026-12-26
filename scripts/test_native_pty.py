@@ -27,6 +27,8 @@ MODEL = "fixture"
 PROMPTS = ("FIRST" + secrets.token_hex(5), "SECOND" + secrets.token_hex(5))
 REPLIES = ("ONE" + secrets.token_hex(5), "TWO" + secrets.token_hex(5))
 FILE = "pty-" + secrets.token_hex(8) + ".txt"
+MARKER = "cwd-" + secrets.token_hex(8) + ".txt"
+SEED = secrets.token_hex(16)
 CONTENTS = ("created-" + secrets.token_hex(8), "modified-" + secrets.token_hex(8))
 FAKE_KEY = "test-" + secrets.token_hex(20)
 VERSION = json.loads(Path(__file__).with_name("codex.json").read_bytes())["version"]
@@ -64,18 +66,25 @@ class Upstream(http.server.BaseHTTPRequestHandler):
                 # only tool writes a random file in this disposable project.
                 value = CONTENTS[turn]
                 if os.name == "nt":
-                    expected = str(self.server.project).replace("'", "''")
-                    command = (f"if ((Get-Location).Path -ne '{expected}') {{ exit 2 }}; "
+                    # Verify cwd by reading a random file found only in the first
+                    # root. Keep PowerShell source ASCII even with a Unicode cwd.
+                    command = (f"if ((Get-Content -Raw -LiteralPath {MARKER}) -cne '{SEED}') {{ exit 2 }}; "
                                f"Set-Content -LiteralPath {FILE} -Value {value} -NoNewline -Encoding Ascii; "
                                f"Get-Content -LiteralPath {FILE}")
                 else:
                     command = (f'test "$PWD" = {shlex.quote(str(self.server.project))} && '
-                               f"printf %s {value} > {FILE} && cat {FILE}")
+                               f'test "$(cat {MARKER})" = {SEED} && printf %s {value} > {FILE} && cat {FILE}")
                 item = {"id": "fc_" + tag, "type": "function_call", "call_id": call_id,
                         "name": "exec_command", "status": "completed",
-                        "arguments": json.dumps({"cmd": command, "login": False})}
+                        "arguments": json.dumps({"cmd": command, "login": False, "yield_time_ms": 25000})}
             else:
-                assert len(replies) == 1 and CONTENTS[turn] in str(replies[0]["output"]), "CLI readback failed"
+                assert len(replies) == 1
+                result = str(replies[0]["output"])
+                if CONTENTS[turn] not in result:
+                    # Only the result of our fixed file operation, never TUI,
+                    # environment, authentication, or provider request data.
+                    detail = result.replace(str(self.server.project.parent), "<test-home>")[:900]
+                    raise AssertionError(f"CLI readback failed at turn {turn + 1}: {ascii(detail)}")
                 assert path.read_text() == CONTENTS[turn], "wrong file contents on disk"
                 answer = REPLIES[turn]
                 self.server.calls.append(turn)
@@ -213,11 +222,12 @@ class Terminal:
         assert not self.owner.post("commands", {"op": "terminal_read", "sessionId": self.id, "cursor": 0})["ok"]
 
 
-def run(root, tmp, upstream, preset, browser):
+def setup_projects(tmp, upstream):
     config, first, second = tmp / "config", tmp / "甲 folder", tmp / "乙 folder"
     for directory in (config, first, second):
         directory.mkdir()
     upstream.project = first
+    (first / MARKER).write_text(SEED, encoding="ascii")
     daily = config / "config.toml"
     daily.write_text(f'''model_provider = "offline"
 model = "{MODEL}"
@@ -237,6 +247,12 @@ plugins = false
 shell_snapshot = false
 api_key_model_discovery = false
 ''', encoding="utf-8")
+    return config, first, second
+
+
+def run(root, tmp, upstream, preset, browser):
+    config, first, second = setup_projects(tmp, upstream)
+    daily = config / "config.toml"
     env = {"HOME": str(tmp), "CODEX_HOME": str(config), "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
     (tmp / "temp").mkdir()
     env["TMPDIR"] = str(tmp / "temp")

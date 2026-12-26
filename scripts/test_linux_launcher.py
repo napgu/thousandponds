@@ -1,0 +1,87 @@
+"""Exercise the installed Linux entry with a private X server, bus and browser profile.
+
+Run as an ordinary user on a disposable Linux test host. Only the model is
+synthetic. This uses the browser registered in a fresh XDG home, not an IPC
+hook or a URL scraped from the app. The loopback ticket must never be logged.
+"""
+import argparse
+import contextlib
+import http.server
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("fixture", ROOT / "scripts/test_native_pty.py")
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+
+
+def exercise(program, home, upstream):
+    config, first, second = fixture.setup_projects(home, upstream)
+    env = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "CHROMIUM_PATH")
+           if key in os.environ}
+    env.update(HOME=str(home), CODEX_HOME=str(config), TMPDIR=str(home / "tmp"),
+               LC_ALL="C.UTF-8", GDK_BACKEND="x11", APPIMAGE_EXTRACT_AND_RUN="1",
+               XDG_DATA_HOME=str(home / "data"), XDG_CONFIG_HOME=str(home / "xdg"),
+               XDG_CACHE_HOME=str(home / "cache"), XDG_RUNTIME_DIR=str(home / "run"),
+               XDG_CURRENT_DESKTOP="GNOME")
+    for name in ("tmp", "data/applications", "xdg", "run", "cache"):
+        (home / name).mkdir(parents=True, mode=0o700)
+    subprocess.run(["git", "init", "--quiet", second], env=env, check=True)
+    chrome = env.get("CHROMIUM_PATH") or shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome or not Path(chrome).is_absolute() or any(c in str(home) + chrome for c in '%"\\\n'):
+        raise ValueError("Expected a local Chrome executable and ordinary temporary directory")
+    (home / "xdg/mimeapps.list").write_text(
+        "[Default Applications]\nx-scheme-handler/http=ponds-browser.desktop;\n")
+    (home / "data/applications/ponds-browser.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=ThousandPonds test browser\n"
+        "MimeType=x-scheme-handler/http;\n"
+        f'Exec="{chrome}" "--user-data-dir={home}/browser" --remote-debugging-port=0 '
+        "--no-first-run --no-default-browser-check --disable-background-networking "
+        "--password-store=basic --ozone-platform=x11 %u\n")
+    env["PONDS_LAUNCHER_TEST"] = "1"
+    request = json.dumps(dict(program=str(program), first=str(first), second=str(second),
+                              prompts=fixture.PROMPTS, replies=fixture.REPLIES, version=fixture.VERSION))
+    driver = ROOT / "desktop/tests/native-pty.mjs"
+    # Keep the X server and D-Bus in the disposable process group. Do not
+    # inherit an existing display, clipboard, browser profile or session bus.
+    with subprocess.Popen(["xvfb-run", "-a", "-s", "-screen 0 1600x1050x24 -nolisten tcp",
+                           "dbus-run-session", "--", "node", driver], cwd=home, env=env,
+                          start_new_session=True, stdin=subprocess.PIPE) as run:
+        try:
+            run.communicate(input=request.encode(), timeout=240)
+            if run.returncode:
+                raise RuntimeError("Installed Linux browser test failed")
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(run.pid, signal.SIGTERM)
+    assert upstream.calls == [0, 1]
+    assert (first / fixture.FILE).read_text() == fixture.CONTENTS[1]
+    assert not (second / fixture.FILE).exists()
+    assert not (config / "auth.json").exists()
+    print("PASS launcher → default browser → GTK pickers → bundled Codex → two sandboxed writes and readback")
+
+
+if __name__ == "__main__":
+    if not __debug__ or os.getuid() == 0 or os.uname().sysname != "Linux":
+        raise SystemExit("Expected a non-root Linux test account with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("program", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="ponds-launch-") as folder, \
+            http.server.ThreadingHTTPServer(("127.0.0.1", 0), fixture.Upstream) as server:
+        server.calls = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            exercise(args.program.resolve(strict=True), Path(folder).resolve(), server)
+        finally:
+            server.shutdown()
+            thread.join()

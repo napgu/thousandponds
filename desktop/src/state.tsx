@@ -207,7 +207,7 @@ export function usePonds() {
       // Never restore an approval or change the target of an in-flight operation.
       if (lock.current || modal) {
         try { history.pushState(view, '') } catch { /* History may be unavailable. */ }
-        if (modal) show(null)
+        if (!lock.current) show(null)
         return
       }
       setError('')
@@ -216,7 +216,7 @@ export function usePonds() {
     }
     window.addEventListener('popstate', restore)
     return () => window.removeEventListener('popstate', restore)
-  }, [view, modal, savingPreferences])
+  }, [view, modal])
   async function pickProject(select: (project: Project) => void, previousProjectId?: ID) {
     if (lock.current || offline) return
     lock.current = true

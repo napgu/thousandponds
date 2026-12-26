@@ -166,7 +166,10 @@ export function usePonds() {
   }, [notice])
 
   function show(next: Modal | null) {
-    if (lock.current) return
+    // A preferences write refreshes the snapshot but never changes the view
+    // or opens a dialog. Allow dismissal while retaining the mutation lock.
+    const dismissPreferences = !next && modal?.name === 'settings' && savingPreferences
+    if (lock.current && !dismissPreferences) return
     // The dialog's X, Escape and browser back should offer the same confirmation
     // as the terminal's own stop button while an interactive process is running.
     if (!next && modal?.name === 'interactive' && terminalClose.current && !terminalClose.current()) return

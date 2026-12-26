@@ -182,6 +182,40 @@ test('网页内配置供应商并选择项目，窄屏可查看系统权限、�
   expect(await page.locator('.content').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
 })
 
+test('偏好保存后等待快照时仍可关闭设置，不重发也不重新打开', async ({ page, bridge }) => {
+  await button(page, '全局设置').click()
+  const shortcut = combo(dialog(page), '发送快捷键')
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  // Delay only the refresh following the acknowledged write. A slow local
+  // executor must never cause the first click on Close to be discarded.
+  await page.route('**/api/v1/commands', async route => {
+    if (bridge.actions.includes('set_web_preferences') && route.request().postDataJSON().op === 'snapshot')
+      await hold
+    await route.fallback()
+  })
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/v1/commands') &&
+    r.request().postDataJSON().op === 'set_web_preferences')
+  await choose(shortcut, /^Ctrl \+ Enter 发送/)
+  expect((await saved).ok()).toBe(true)
+  await expect(dialog(page)).toContainText('正在保存偏好设置')
+  await expect(button(page, '供应商设置')).toBeDisabled()
+  const refreshed = page.waitForResponse(r => r.url().endsWith('/api/v1/commands') &&
+    r.request().postDataJSON().op === 'snapshot')
+  try {
+    await button(page, '关闭').click()
+    await expect(dialog(page)).toHaveCount(0, { timeout: 2000 })
+  } finally {
+    release()
+  }
+  await (await refreshed).finished()
+  await expect(button(page, '全局设置')).toBeFocused()
+  await expect(dialog(page)).toHaveCount(0)
+  await button(page, '全局设置').click()
+  await expect(shortcut).toHaveText(/^Ctrl \+ Enter 发送/)
+  expect(bridge.actions).toEqual(['set_web_preferences'])
+})
+
 test('设置从执行端读取，断开后重连不补发写操作且保留设置窗口', async ({ page, bridge }) => {
   await button(page, '全局设置').click()
   const shortcut = combo(dialog(page), '发送快捷键')
@@ -220,36 +254,6 @@ test('安装包网页按执行端能力展示启动、凭证与更新，打开�
   await expect(button(page, '检查凭证库')).toBeEnabled()
   await expect(button(page, '检查更新')).toBeEnabled()
   expect(bridge.actions).toEqual(['update_status'])
-})
-
-test('偏好保存已确认但刷新尚未完成时，点一次关闭即可退出设置', async ({ page, bridge }) => {
-  await button(page, '全局设置').click()
-  const shortcut = combo(dialog(page), '发送快捷键')
-  let resume!: () => void
-  const hold = new Promise<void>(resolve => { resume = resolve })
-  // The write has returned, but the following read is still in flight.
-  await page.route('**/api/v1/commands', async route => {
-    if (route.request().postDataJSON().op === 'snapshot' && bridge.preferences.ctrlToSend) await hold
-    await route.fallback()
-  })
-  const snapshot = page.waitForRequest(r => r.url().endsWith('/api/v1/commands') &&
-    r.postDataJSON().op === 'snapshot' && bridge.preferences.ctrlToSend)
-  const close = button(page, '关闭')
-  try {
-    await choose(shortcut, /^Ctrl \+ Enter 发送/)
-    await snapshot
-    await expect(shortcut).toHaveText(/^Ctrl \+ Enter 发送/)
-    await expect(close).toBeDisabled()
-    await expect(button(page, '供应商设置')).toBeDisabled()
-  } finally {
-    resume()
-  }
-  await close.click()
-  await expect(dialog(page)).toBeHidden()
-  await button(page, '全局设置').click()
-  await expect(shortcut).toBeEnabled()
-  await expect(shortcut).toHaveText(/^Ctrl \+ Enter 发送/)
-  expect(bridge.actions).toEqual(['set_web_preferences'])
 })
 
 test('刷新保留所选会话和新会话状态，草稿不写入历史也不重发', async ({ page, bridge }) => {

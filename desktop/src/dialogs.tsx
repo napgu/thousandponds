@@ -435,7 +435,7 @@ function Body({ modal }: { modal: Modal }) {
 }
 
 export function Dialogs({ modal }: { modal: Modal }) {
-  const { show, error, offline, refresh, savingPreferences } = useApp()
+  const { show, error, offline, refresh } = useApp()
   const dialog = useRef<HTMLDialogElement>(null)
   // Close before unmount so the browser can return focus to the trigger.
   useLayoutEffect(() => {
@@ -473,7 +473,7 @@ export function Dialogs({ modal }: { modal: Modal }) {
         show(null)
       }}
     >
-      <button className="icon close" aria-label="关闭" disabled={savingPreferences} onClick={() => show(null)}>
+      <button className="icon close" aria-label="关闭" onClick={() => show(null)}>
         <X size={20} />
       </button>
       <Body modal={modal} />

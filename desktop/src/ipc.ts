@@ -9,6 +9,7 @@ export type Project = {
   path: string
   paths: string[]
   pendingTrust: string[]
+  terminalFullAccess?: boolean
   directoryAccess?: { path: string; enter: boolean | null; list: boolean | null; create: boolean | null }[]
 }
 export type Preapproval = { writePaths: string[]; commands: string[]; minutes: number }

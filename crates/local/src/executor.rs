@@ -20,35 +20,100 @@ impl Autostart for NoLogin {
     }
 }
 
+/// A path offer from the local owner. Only a separate, explicit console
+/// command can replace the native prompt for one Codex terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleOffer {
+    Project,
+    Terminal,
+    FullAccessTerminal,
+}
+
+impl ConsoleOffer {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "project" => Some(Self::Project),
+            "terminal-project" => Some(Self::Terminal),
+            "full-access-terminal-project" => Some(Self::FullAccessTerminal),
+            _ => None,
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Project => "仅提供目录，未授予终端权限。",
+            Self::Terminal => {
+                "允许网页启动一次内置 Codex 终端，可能使用现有登录，未授权 Full Access。"
+            }
+            Self::FullAccessTerminal => {
+                "已授权网页启动一次内置 Codex Full Access 终端，可能使用现有登录、项目外文件和网络。"
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Console {
+    selection: Option<(PreparedProjects, ConsoleOffer)>,
+    grant: Option<(String, ConsoleOffer)>,
+}
+
+impl Console {
+    fn consume(&mut self, request: &Value) -> bool {
+        let Some((id, offer)) = &self.grant else {
+            return false;
+        };
+        if request["op"] != "terminal_open" || request["projectId"] != *id {
+            return false;
+        }
+        // Even a mismatched start spends this offer. The native confirmation
+        // remains mandatory for all other sources, clients and task requests.
+        let allowed = request["backend"] == "codex"
+            && request["source"] == "bundled"
+            && match offer {
+                ConsoleOffer::Project => false,
+                ConsoleOffer::Terminal => matches!(
+                    request["codexMode"].as_str(),
+                    Some("manual" | "auto_review")
+                ),
+                ConsoleOffer::FullAccessTerminal => {
+                    request["codexMode"] == "full_access" && request["fullAccessConfirmed"] == true
+                }
+            };
+        self.grant = None;
+        allowed
+    }
+}
+
 struct Executor {
     host: Desktop,
-    // Optional compatibility offer from the local console. The primary
-    // entry point has the operating system supply paths at selection time.
-    selection: Mutex<Option<PreparedProjects>>,
-    // In headless mode only the console operator can offer a project. No
-    // browser-supplied path can create or inherit this one-use selection.
-    console_project: Mutex<Option<String>>,
+    console: Mutex<Console>,
 }
 
 impl Executor {
-    fn select(&self, paths: &[PathBuf]) -> Result<(), String> {
-        let mut selected = self.selection.lock().map_err(|_| "无法选择项目。")?;
-        // A failed replacement must not leave the old offer waiting for pickup.
-        *selected = None;
-        *selected = Some(PreparedProjects::new(paths)?);
+    fn select(&self, paths: &[PathBuf], offer: ConsoleOffer) -> Result<(), String> {
+        let mut console = self.console.lock().map_err(|_| "无法选择项目。")?;
+        // A failed replacement must not leave an old offer or grant behind.
+        *console = Console::default();
+        console.selection = Some((PreparedProjects::new(paths)?, offer));
         Ok(())
     }
 
     fn pick(&self, previous: Option<&str>) -> Result<Option<Value>, String> {
-        if previous.is_none()
-            && let Some(paths) = self.selection.lock().map_err(|_| "无法选择项目。")?.take()
         {
-            let project = self.host.claim_projects(paths)?;
-            *self
-                .console_project
-                .lock()
-                .map_err(|_| "无法确认本机选择。")? = project["id"].as_str().map(str::to_owned);
-            return Ok(Some(project));
+            let mut console = self.console.lock().map_err(|_| "无法选择项目。")?;
+            console.grant = None;
+            if previous.is_none()
+                && let Some((paths, offer)) = console.selection.take()
+            {
+                let mut project = self.host.claim_projects(paths)?;
+                if offer != ConsoleOffer::Project {
+                    console.grant = project["id"].as_str().map(|id| (id.to_owned(), offer));
+                    project["terminalFullAccess"] =
+                        json!(offer == ConsoleOffer::FullAccessTerminal);
+                }
+                return Ok(Some(project));
+            }
         }
         native::pick_projects()?
             .map(|paths| match previous {
@@ -75,18 +140,11 @@ impl Executor {
                 .start_connect(native::open_connect)
                 .unwrap_or_else(error);
         }
-        let console_terminal = request["op"] == "terminal_open"
-            && self.console_project.lock().is_ok_and(|mut selection| {
-                let matched = selection
-                    .as_ref()
-                    .is_some_and(|id| request["projectId"] == *id);
-                if matched {
-                    selection.take();
-                }
-                matched
-            });
         if let Some(message) = policy::local_confirmation(&request)
-            && !console_terminal
+            && !self
+                .console
+                .lock()
+                .is_ok_and(|mut console| console.consume(&request))
         {
             match native::confirm(message) {
                 Ok(true) => (),
@@ -104,26 +162,33 @@ impl Executor {
 }
 
 // Shared with the isolated offline example. No production fixture selector.
-pub fn run_executor(host: Desktop, dir: &Path, projects: &[PathBuf]) -> Result<(), String> {
+pub fn run_executor(
+    host: Desktop,
+    dir: &Path,
+    projects: &[PathBuf],
+    offer: ConsoleOffer,
+) -> Result<(), String> {
     let owner = Arc::new(Executor {
         host,
-        selection: Mutex::new(None),
-        console_project: Mutex::new(None),
+        console: Mutex::default(),
     });
     if !projects.is_empty() {
-        owner.select(projects)?;
+        owner.select(projects, offer)?;
+        eprintln!("{}", offer.message());
     }
     let stop = Arc::new(AtomicBool::new(false));
     let admin = Arc::downgrade(&owner);
     crate::console(stop.clone(), move |line| {
-        if let Some(path) = line.strip_prefix("project ")
+        if let Some((name, path)) = line.split_once(' ')
+            && let Some(offer) = ConsoleOffer::parse(name)
             && Path::new(path).is_absolute()
             && let Some(exec) = admin.upgrade()
         {
-            match exec.select(&[PathBuf::from(path)]) {
+            match exec.select(&[PathBuf::from(path)], offer) {
                 Ok(()) => {
                     eprintln!(
-                        "已选择目录。请在网页核对目录、信任和授权。本机预选允许网页申请一次原版终端，可能使用现有 CLI 登录或 Full Access。"
+                        "已选择目录。请在网页核对目录、信任和授权。{}",
+                        offer.message()
                     )
                 }
                 Err(message) => eprintln!("{message}"),
@@ -139,4 +204,45 @@ pub fn run_executor(host: Desktop, dir: &Path, projects: &[PathBuf]) -> Result<(
     });
     owner.host.shutdown();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_permission_is_explicit_narrow_and_spent_once() {
+        let mut request = json!({"op":"terminal_open", "projectId":"one", "backend":"codex", "source":"bundled", "codexMode":"manual"});
+        let grant = |offer| Console {
+            selection: None,
+            grant: Some(("one".into(), offer)),
+        };
+        assert!(!grant(ConsoleOffer::parse("project").unwrap()).consume(&request));
+        let mut console = grant(ConsoleOffer::parse("terminal-project").unwrap());
+        for (key, value) in [("op", "submit"), ("projectId", "two")] {
+            let mut other = request.clone();
+            other[key] = json!(value);
+            assert!(!console.consume(&other));
+        }
+        assert!(console.consume(&request));
+        assert!(!console.consume(&request));
+        for (key, value) in [
+            ("source", "local"),
+            ("backend", "claude"),
+            ("codexMode", "full_access"),
+        ] {
+            let mut other = request.clone();
+            other[key] = json!(value);
+            let mut console = grant(ConsoleOffer::Terminal);
+            assert!(!console.consume(&other));
+            assert!(!console.consume(&request));
+        }
+        request["codexMode"] = json!("full_access");
+        assert!(!grant(ConsoleOffer::FullAccessTerminal).consume(&request));
+        request["fullAccessConfirmed"] = json!(true);
+        assert!(!grant(ConsoleOffer::Terminal).consume(&request));
+        let mut console = grant(ConsoleOffer::parse("full-access-terminal-project").unwrap());
+        assert!(console.consume(&request));
+        assert!(!console.consume(&request));
+    }
 }

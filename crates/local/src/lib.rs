@@ -3,7 +3,7 @@ mod executor;
 pub mod native;
 pub mod policy;
 pub mod web;
-pub use executor::{NoLogin, run_executor};
+pub use executor::{ConsoleOffer, NoLogin, run_executor};
 
 use std::{
     io::{self, BufRead},

@@ -3,7 +3,7 @@ import type { Command, Snapshot } from '../src/ipc'
 
 // Real Chromium and xterm.js, simulated HTTP replies. No project, credential,
 // model service, terminal process or native picker is accessed by these tests.
-async function fixture(page: Page, supported = true) {
+async function fixture(page: Page, supported = true, headless = false) {
   const path = '/临时项目/项目一'
   const output = Buffer.from('\x1b[32m等待审批\x1b[0m\r\n允许修改示例文件？\r\n1. 允许   2. 拒绝\r\n' +
     '\x1b]8;;https://example.invalid\x07链接文字\x1b]8;;\x07\x1b]52;c;SGVsbG8=\x07')
@@ -11,11 +11,11 @@ async function fixture(page: Page, supported = true) {
     codexSource: 'bundled', codexProcesses: [], trustedProjects: [], providers: [], assistants: [],
     services: [], sessions: [], tasks: [], memories: [], events: [], workerRunning: true,
     autostart: null, keychainSupported: false, cliTextSupported: false,
-    webFeatures: { installed: false, nativeTerminal: false, terminal: supported, fullAccess: true, projectPicker: true },
+    webFeatures: { installed: false, nativeTerminal: false, terminal: supported, fullAccess: !headless, projectPicker: !headless },
   }
   const calls: Command[] = []
   const errors: string[] = []
-  const control = { failRead: false, loseInput: false, truncate: false, ended: false, trusted: false }
+  const control = { failRead: false, loseInput: false, truncate: false, ended: false, trusted: false, consoleFull: false }
   const input = () => calls.flatMap(c => c.op === 'terminal_write' ? [Buffer.from(c.data, 'base64').toString()] : []).join('')
   page.on('pageerror', e => errors.push(e.message))
   page.on('console', msg => {
@@ -42,6 +42,7 @@ async function fixture(page: Page, supported = true) {
         const paths = command.previousProjectId ? [path, '/临时项目/项目二'] : [path]
         return success({ project: {
           id: command.previousProjectId ? 'combined' : 'picked', path, paths, pendingTrust: control.trusted ? [] : [path],
+          terminalFullAccess: control.consoleFull,
           directoryAccess: paths.map(path => ({ path, enter: true, list: null, create: false })),
         } })
       }
@@ -216,4 +217,32 @@ test('终端 Full Access 要二次确认，切换 CLI 重置授权，页面离�
   await expect(dialog).toHaveCount(0)
   expect(calls.filter(c => c.op === 'terminal_close')).toHaveLength(1)
   expect(errors).toEqual([])
+})
+
+test('无头 Full Access 只用于本机单独授权的内置 Codex 终端', async ({ page }) => {
+  const { control } = await fixture(page, true, true)
+  const dialog = page.getByRole('dialog')
+  const options = dialog.getByRole('combobox', { name: '终端审批模式' })
+  const full = page.getByRole('option', { name: 'Full Access' })
+  await options.click()
+  await expect(full).toHaveCount(0)
+  await page.getByRole('option', { name: '手动审批' }).click()
+  control.consoleFull = true
+  await dialog.getByRole('button', { name: '选择项目目录' }).click()
+  await dialog.getByRole('button', { name: '信任目录' }).click()
+  await options.click()
+  await expect(full).toBeVisible()
+  await full.click()
+  await expect(dialog.getByRole('checkbox', { name: /我确认使用 Full Access/ })).not.toBeChecked()
+  await dialog.getByRole('combobox', { name: '终端 Codex 来源' }).click()
+  await page.getByRole('option', { name: '本机 Codex' }).click()
+  await options.click()
+  await expect(full).toHaveCount(0)
+  await page.getByRole('option', { name: '手动审批' }).click()
+  control.consoleFull = false
+  await dialog.getByRole('button', { name: '重新选择项目' }).click()
+  await dialog.getByRole('combobox', { name: '终端 Codex 来源' }).click()
+  await page.getByRole('option', { name: '内置 Codex' }).click()
+  await options.click()
+  await expect(full).toHaveCount(0)
 })

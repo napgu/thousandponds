@@ -47,8 +47,9 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
   const inline = web && !system
   const codex = inline && backend === 'codex'
   const full = codex && permission === 'full_access'
+  const allowFull = snapshot.webFeatures?.fullAccess || (source === 'bundled' && selected?.terminalFullAccess)
   const canStart = !inline || (!!selected && !spent && (codex || selected.paths.length === 1) && !selected.pendingTrust.length)
-  const canConfirm = canStart && (!full || (fullConfirmed && snapshot.webFeatures?.fullAccess))
+  const canConfirm = canStart && (!full || (fullConfirmed && allowFull))
   const available = inline || native
 
   function chooseProject(previousProjectId?: string) {
@@ -178,7 +179,7 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
             <div>审批模式
               <Select label="终端审批模式" disabled={disabled} value={permission}
                 options={Object.entries(codexModes)
-                  .filter(([value]) => value !== 'full_access' || snapshot.webFeatures?.fullAccess)
+                  .filter(([value]) => value !== 'full_access' || allowFull)
                   .map(([value, label]) => ({ value, label }))}
                 onChange={(value) => { revise(); setPermission(value as CodexMode) }} />
             </div>

@@ -9,6 +9,9 @@ use std::{
 
 const SCOPE: &str = "项目目录已变更或无法访问，请重新选择。";
 const DENIED: &str = "项目路径或文件不受支持，请检查目录、权限、链接及敏感文件。";
+const OS_READ: &str = "操作系统拒绝访问项目文件或目录，请检查当前用户的读取和目录访问权限。";
+const OS_WRITE: &str = "操作系统拒绝写入项目，请检查当前用户的文件和目录写入权限及只读属性。";
+const SECURITY: &str = "无法在安全写入时保留原文件的所有权或访问控制列表，未修改文件。";
 const TEXT: &str = "仅支持不含凭据的 UTF-8 源文件，每个文件最多 64 KiB。";
 const CHANGED: &str = "审批期间文件已变更，未写入。";
 const LARGE: &str = "项目过大，无法安全复制或列出。";
@@ -224,14 +227,33 @@ struct Node {
     directory: bool,
 }
 
+// A known path only needs directory traversal. Listing names, reading data
+// and verifying security before a replacement require different rights.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    Anchor,
+    Traverse,
+    Read,
+    BeforeWrite,
+}
+
+impl Open {
+    fn directory(self) -> bool {
+        matches!(self, Self::Anchor | Self::Traverse)
+    }
+}
+
 impl Node {
-    fn child(&self, name: &str) -> Result<Option<Node>> {
+    fn child(&self, name: &str, purpose: Open) -> Result<Option<Node>> {
         if !self.directory || !allowed(name) {
             return Err(DENIED.into());
         }
-        match os::open(Some(self), &self.path.join(name), false, true) {
+        match os::open(Some(self), &self.path.join(name), purpose, true) {
             Ok(node) if self.id.0 == node.id.0 => Ok(Some(node)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && e.raw_os_error().is_some() => {
+                Err(OS_READ.into())
+            }
             _ => Err(DENIED.into()),
         }
     }
@@ -301,13 +323,13 @@ impl Before {
             return Err(DENIED.into());
         }
         let dir = parents.last().ok_or(DENIED)?;
-        let file = dir.child(name)?;
+        let file = dir.child(name, Open::BeforeWrite)?;
         // Atomic rename can otherwise replace a read-only file using only
         // permission to write its directory. Recheck on every capture.
         let permissions = if let Some(target) = &file {
             let metadata = target.file.metadata().map_err(|_| DENIED)?;
             if metadata.permissions().readonly() {
-                return Err(DENIED.into());
+                return Err(OS_WRITE.into());
             }
             #[cfg(unix)]
             {
@@ -317,14 +339,14 @@ impl Before {
                     || metadata.mode() & 0o200 == 0
                     || metadata.mode() & 0o7000 != 0
                 {
-                    return Err(DENIED.into());
+                    return Err(SECURITY.into());
                 }
             }
             #[cfg(windows)]
-            os::check_write_access(target).map_err(|_| DENIED)?;
+            os::check_write_access(target).map_err(|_| OS_WRITE)?;
             Some(WriteAccess {
                 permissions: metadata.permissions(),
-                security: os::security(&target.file).map_err(|_| DENIED)?,
+                security: os::security(&target.file).map_err(|_| SECURITY)?,
             })
         } else {
             None
@@ -373,7 +395,7 @@ impl Root {
         }
         let mut ancestors = Vec::new();
         for parent in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-            let node = os::open(ancestors.last(), parent, true, locked)
+            let node = os::open(ancestors.last(), parent, Open::Anchor, locked)
                 .map_err(|e| format!("无法为任务打开项目目录：{e}"))?;
             if !node.directory {
                 return Err(SCOPE.into());
@@ -434,7 +456,11 @@ impl Root {
             }
             for name in path.split('/') {
                 let dir = parents.last().ok_or(DENIED)?;
-                parents.push(dir.child(name)?.filter(|n| n.directory).ok_or(DENIED)?);
+                parents.push(
+                    dir.child(name, Open::Traverse)?
+                        .filter(|n| n.directory)
+                        .ok_or(DENIED)?,
+                );
             }
         }
         operation(parents)
@@ -450,7 +476,7 @@ impl Root {
                     continue;
                 }
                 // Do not advertise an inaccessible entry, even as a file name.
-                let Ok(Some(node)) = dir.child(&name) else {
+                let Ok(Some(node)) = dir.child(&name, Open::Read) else {
                     continue;
                 };
                 if node.directory || source(&name) {
@@ -493,7 +519,7 @@ impl Root {
             parents
                 .last()
                 .ok_or(DENIED)?
-                .child(name)?
+                .child(name, Open::Read)?
                 .ok_or(DENIED)?
                 .read()
         })
@@ -540,6 +566,8 @@ impl Root {
                 match e.kind() {
                     io::ErrorKind::InvalidData => CHANGED,
                     io::ErrorKind::TimedOut => super::policy::REVOKED,
+                    io::ErrorKind::PermissionDenied if e.raw_os_error().is_none() => SECURITY,
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => OS_WRITE,
                     _ => DENIED,
                 }
                 .to_owned()
@@ -627,7 +655,7 @@ impl Budget {
             if self.entries > 4096 {
                 return Err(LARGE.into());
             }
-            let node = dir.child(&name)?.ok_or(DENIED)?;
+            let node = dir.child(&name, Open::Read)?.ok_or(DENIED)?;
             if !node.directory && !source(&name) {
                 continue;
             }
@@ -700,7 +728,7 @@ mod os {
     pub(super) fn open(
         parent: Option<&Node>,
         path: &Path,
-        dir: bool,
+        purpose: Open,
         _locked: bool,
     ) -> io::Result<Node> {
         let file = if let Some(parent) = parent {
@@ -711,7 +739,7 @@ mod os {
             )?;
             // Never open FIFOs, sockets or devices as candidate source.
             // Still check the opened fd below in case this entry changes.
-            if !dir {
+            if !purpose.directory() {
                 let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
                 // SAFETY: one component, valid parent and output buffer;
                 // successful fstatat initializes all fields read here.
@@ -731,7 +759,7 @@ mod os {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
             }
-            let access = if dir {
+            let access = if purpose.directory() {
                 DIRECTORY
             } else {
                 libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY
@@ -786,7 +814,7 @@ mod os {
                 libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY,
             );
             if fd < 0 {
-                return Err(DENIED.into());
+                return Err(OS_READ.into());
             }
             let stream = libc::fdopendir(fd);
             if stream.is_null() {
@@ -992,12 +1020,24 @@ mod os {
             .map(drop)
     }
 
-    pub(super) fn open(_: Option<&Node>, path: &Path, dir: bool, locked: bool) -> io::Result<Node> {
+    pub(super) fn open(
+        _: Option<&Node>,
+        path: &Path,
+        purpose: Open,
+        locked: bool,
+    ) -> io::Result<Node> {
         let mut options = File::options();
-        if dir {
+        if purpose.directory() {
             options.access_mode(FILE_READ_ATTRIBUTES);
         } else {
-            options.read(true);
+            // GENERIC_READ also requests READ_CONTROL and EA access. Only a
+            // pending replacement needs to inspect the security descriptor.
+            let security = if purpose == Open::BeforeWrite {
+                READ_CONTROL
+            } else {
+                0
+            };
+            options.access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA | security);
         }
         // Retain every parent handle without FILE_SHARE_DELETE during the
         // walk. Each new component is inspected before any child is opened.
@@ -1017,7 +1057,8 @@ mod os {
         let id = identity(&info);
         if id.1 == 0
             || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || !dir && info.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+            || purpose != Open::Anchor
+                && info.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
             || !directory && info.nNumberOfLinks != 1
         {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -1032,7 +1073,7 @@ mod os {
 
     pub(super) fn names(dir: &Node) -> Result<Vec<String>> {
         let mut names = vec![];
-        for entry in fs::read_dir(&dir.path).map_err(|_| DENIED)? {
+        for entry in fs::read_dir(&dir.path).map_err(|_| OS_READ)? {
             if names.len() >= 4096 {
                 return Err(LARGE.into());
             }
@@ -1149,6 +1190,35 @@ mod tests {
         assert_eq!(root.read(file).unwrap(), "const answer = 42;");
         root.write("test.js", "test()", &new).unwrap();
         assert_eq!(root.read("test.js").unwrap(), "test()");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn known_files_under_a_search_only_subdirectory_remain_accessible() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (_temp, path, root) = project();
+        let subdir = path.join("src");
+        let file = "src/main.js";
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o300)).unwrap();
+        assert!(fs::read_dir(&subdir).is_err());
+        assert_eq!(
+            fs::read_to_string(path.join(file)).unwrap(),
+            "const answer = 41;"
+        );
+        assert!(root.list("src").is_err());
+        let content = uuid::Uuid::new_v4().to_string();
+        let read = root.read(file);
+        let write = root
+            .previous(file)
+            .and_then(|before| root.write(file, &content, &before));
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(read.unwrap(), "const answer = 41;");
+        write.unwrap();
+        assert_eq!(fs::read_to_string(path.join(file)).unwrap(), content);
     }
 
     #[test]

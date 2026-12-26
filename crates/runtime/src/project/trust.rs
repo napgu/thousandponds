@@ -1,6 +1,6 @@
 //! A picker result is a proposal. Only the owner can confirm the exact
 //! displayed targets. Trust records are independent of one-use task grants.
-use super::{EXPIRED, MAX_ROOTS, Projects, Registry, Roots, files};
+use super::{EXPIRED, MAX_ROOTS, Projects, Registry, Roots, access, check_cwd, files};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use thousandponds_core::{Store, TrustedProject};
@@ -8,6 +8,9 @@ use uuid::Uuid;
 
 const CHANGED: &str = "项目目录已变更，请重新选择并核对实际路径。";
 const UNTRUSTED: &str = "尚未信任项目目录或已撤销信任，请重新选择项目。";
+// Unsent drafts hold path metadata only. Bound abandoned selections without
+// replacing a different assistant's draft whenever another picker opens.
+const MAX_DRAFTS: usize = 32;
 
 fn identity((volume, index, created): files::Identity) -> String {
     format!("{volume}:{index}:{created}")
@@ -107,7 +110,8 @@ fn records(db: &Store) -> Result<Vec<TrustedProject>, String> {
 }
 
 pub(super) struct Selection {
-    pub(super) id: String,
+    id: String,
+    previous: Option<String>,
     choices: Vec<Choice>,
     pending: Vec<PathBuf>,
 }
@@ -125,10 +129,18 @@ impl Selection {
         Ok(missing)
     }
 
-    pub(super) fn bind(&self, db: &Store) -> Result<Roots, String> {
+    fn validate(&self, db: &Store) -> Result<(), String> {
         if !self.missing(db, &self.pending)?.is_empty() {
             return Err(UNTRUSTED.into());
         }
+        for (index, choice) in self.choices.iter().enumerate() {
+            check_cwd(&choice.target).map_err(|e| format!("第 {} 个目录：{e}", index + 1))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind(&self, db: &Store) -> Result<Roots, String> {
+        self.validate(db)?;
         // Pin execution handles only now, never while deciding whether the
         // person may select or trust a directory.
         let mut roots = Roots::default();
@@ -145,6 +157,32 @@ impl Selection {
             }
         }
         Ok(roots)
+    }
+}
+
+impl Registry {
+    pub(super) fn selection(&self, id: &str) -> Result<&Selection, String> {
+        self.selected
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| EXPIRED.into())
+    }
+
+    pub(super) fn consume(&mut self, id: &str) {
+        self.selected.retain(|s| s.id != id);
+        // A later confirmation must not resurrect a consumed parent.
+        self.pending.retain(|s| s.previous.as_deref() != Some(id));
+    }
+
+    fn activate(&mut self, mut selection: Selection) {
+        if let Some(id) = selection.previous.take() {
+            self.consume(&id);
+        }
+        if self.selected.len() == MAX_DRAFTS {
+            let oldest = self.selected.pop_front().unwrap();
+            self.consume(&oldest.id);
+        }
+        self.selected.push_back(selection);
     }
 }
 
@@ -174,22 +212,34 @@ impl PreparedProjects {
         Ok(Self(choices))
     }
 
-    fn present(self, registry: &mut Registry, db: &Store) -> Result<Value, String> {
+    fn present(
+        self,
+        registry: &mut Registry,
+        db: &Store,
+        previous: Option<&str>,
+    ) -> Result<Value, String> {
         let mut selection = Selection {
             id: Uuid::new_v4().to_string(),
+            previous: previous.map(str::to_owned),
             choices: self.0,
             pending: Vec::new(),
         };
         selection.pending = selection.missing(db, &[])?;
         let paths: Vec<_> = selection.choices.iter().map(|c| &c.target).collect();
-        let view = json!({"id":selection.id, "path":paths[0], "paths":paths, "pendingTrust":selection.pending});
+        let access: Vec<_> = paths.iter().map(|path| access::describe(path)).collect();
+        let view = json!({
+            "id":selection.id, "path":paths[0], "paths":paths,
+            "pendingTrust":selection.pending, "directoryAccess":access
+        });
         // Keep the existing draft usable if the owner cancels an append.
         // A pending ID can neither submit nor expand an existing grant.
         if selection.pending.is_empty() {
-            registry.selected = Some(selection);
-            registry.pending = None;
+            registry.activate(selection);
         } else {
-            registry.pending = Some(selection);
+            if registry.pending.len() == MAX_DRAFTS {
+                registry.pending.pop_front();
+            }
+            registry.pending.push_back(selection);
         }
         Ok(view)
     }
@@ -206,30 +256,51 @@ impl Projects {
             return self.claim(db, PreparedProjects::new(paths)?);
         };
         let mut registry = self.registry.lock().map_err(|_| EXPIRED)?;
-        let choices = registry
-            .selected
-            .as_ref()
-            .filter(|s| s.id == key)
-            .ok_or(EXPIRED)?
-            .choices
-            .clone();
-        PreparedProjects::extend(choices, paths)?.present(&mut registry, db)
+        let choices = registry.selection(key)?.choices.clone();
+        PreparedProjects::extend(choices, paths)?.present(&mut registry, db, Some(key))
     }
 
     pub fn claim(&self, db: &Store, projects: PreparedProjects) -> Result<Value, String> {
         let mut registry = self.registry.lock().map_err(|_| EXPIRED)?;
-        projects.present(&mut registry, db)
+        projects.present(&mut registry, db, None)
+    }
+
+    /// Consume the exact, confirmed picker targets for one terminal launch.
+    /// No host-side project file operations, persistent CLI trust or permission
+    /// escalation are implied. The launcher rechecks identity before spawn.
+    pub(crate) fn terminal_roots(
+        &self,
+        db: &Store,
+        project_id: &str,
+    ) -> Result<Vec<(PathBuf, String)>, String> {
+        let mut registry = self.registry.lock().map_err(|_| EXPIRED)?;
+        let selection = registry.selection(project_id)?;
+        selection.validate(db)?;
+        let roots = selection
+            .choices
+            .iter()
+            .map(|c| (c.target.clone(), c.identity.clone()))
+            .collect();
+        registry.consume(project_id);
+        Ok(roots)
     }
 
     pub fn decide_trust(&self, db: &Store, id: &str, confirm: bool) -> Result<(), String> {
         let mut registry = self.registry.lock().map_err(|_| EXPIRED)?;
-        let pending = registry
+        let index = registry
             .pending
-            .as_ref()
-            .filter(|s| s.id == id)
+            .iter()
+            .position(|s| s.id == id)
             .ok_or(EXPIRED)?;
         if confirm {
-            if pending.missing(db, &[])? != pending.pending {
+            let pending = &registry.pending[index];
+            // Another draft can already have confirmed an overlapping target.
+            // Never add targets that were not shown for this decision.
+            if pending
+                .missing(db, &[])?
+                .iter()
+                .any(|p| !pending.pending.contains(p))
+            {
                 return Err(CHANGED.into());
             }
             let entries: Vec<_> = pending
@@ -239,9 +310,10 @@ impl Projects {
                 .map(Choice::record)
                 .collect();
             db.trust_projects(&entries).map_err(|e| e.to_string())?;
-            registry.selected = registry.pending.take();
-        } else {
-            registry.pending = None;
+        }
+        let draft = registry.pending.remove(index).unwrap();
+        if confirm {
+            registry.activate(draft);
         }
         Ok(())
     }
@@ -249,8 +321,22 @@ impl Projects {
     pub fn revoke_trust(&self, db: &Store, id: &str) -> Result<(), String> {
         // Serialize with confirmation and submission. Running tasks have
         // independent grants and can still be cancelled explicitly.
-        let _registry = self.registry.lock().map_err(|_| EXPIRED)?;
-        db.revoke_project_trust(id).map_err(|e| e.to_string())
+        let mut registry = self.registry.lock().map_err(|_| EXPIRED)?;
+        let revoked = records(db)?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or(UNTRUSTED)?;
+        db.revoke_project_trust(id).map_err(|e| e.to_string())?;
+        // Even if the same path is trusted again later, old drafts cannot
+        // reclaim a revoked authorization. Leave unrelated drafts usable.
+        let keep = |s: &Selection| {
+            !s.choices
+                .iter()
+                .any(|c| c.target.starts_with(&revoked.path))
+        };
+        registry.selected.retain(keep);
+        registry.pending.retain(keep);
+        Ok(())
     }
 
     pub fn trust_interactive(
@@ -266,6 +352,7 @@ impl Projects {
         }
         let _registry = self.registry.lock().map_err(|_| EXPIRED)?;
         choice.check()?;
+        check_cwd(&choice.target)?;
         if !choice.trusted(&records(db)?, &[]) {
             if !needs_confirmation {
                 return Err(UNTRUSTED.into());

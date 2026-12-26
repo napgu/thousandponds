@@ -241,6 +241,12 @@ export async function exerciseGuests(
   expect(task.sessionId).toBeTruthy()
   expect((await snapshot()).sessions.find(s => s.id === task.sessionId)?.environmentId).toBe(a.id)
   await button(page, '新会话').click()
+  const deniedFile = 'ungranted-' + random + '.txt'
+  await page.getByLabel('任务文本').fill('VM WRITE ' + deniedFile + ' never')
+  const denied = await click(button(page, '发送'), 'submit')
+  await finished(denied.id, 'VM WRITE DENIED')
+  await refused({ ...read, path: deniedFile })
+  await button(page, '新会话').click()
   await choose(combo(page, 'Codex 审批模式'), '手动审批')
   const write = await submit('VM WRITE ' + filename + ' ' + random)
   const requests = () => page.locator('.project-requests').getByRole('button').first()

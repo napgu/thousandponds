@@ -100,7 +100,13 @@ impl Runtime for Offline {
                 .or_else(|| last["output"][0]["text"].as_str())
                 .ok_or_else(invalid)?;
             text(if op == "WRITE" {
-                "VM OK".into()
+                // An unavailable tool also produces function_call_output.
+                // Never let the fixture report a rejection as a successful write.
+                if value.contains(&format!("写入 {path} ·")) {
+                    "VM OK".into()
+                } else {
+                    "VM WRITE DENIED".into()
+                }
             } else {
                 format!("VM OK {value}")
             })

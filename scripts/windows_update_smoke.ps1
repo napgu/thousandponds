@@ -186,7 +186,7 @@ if (db.prepare("PRAGMA quick_check").get().quick_check !== "ok" ||
     db.prepare("SELECT count(*) AS n FROM services").get().n !== 0) throw Error("Unexpected fixture state");
 console.log(rows[0].id);
 db.close();
-'@ | node --input-type=module - (Join-Path $state 'thousandponds.sqlite3')
+'@ | node '--input-type=module' '-' (Join-Path $state 'thousandponds.sqlite3')
     if ($LASTEXITCODE -or !$identity) { throw 'Synthetic SQLite record check failed.' }
     return $identity
 }
@@ -244,9 +244,19 @@ try {
         throw 'Installed executable does not match the signed target bundle.'
     }
     $relaunched = Wait-Result 'automatic relaunch of the installed executable' { Get-InstalledProcess } 45
-    if ($relaunched.Id -eq $app.Id -or !$relaunched.WaitForInputIdle(20000) -or $relaunched.HasExited) {
-        throw 'Automatic relaunch did not initialize.'
-    }
+    if ($relaunched.Id -eq $app.Id) { throw 'The launcher did not restart.' }
+    # The shared executable uses the console subsystem for ConPTY. Windows
+    # WaitForInputIdle rejects such a process even when WebView2 is visible.
+    # Require the new process to own a visible launcher and its web service.
+    $null = Wait-Result 'new launcher window and private web service' {
+        $relaunched.Refresh()
+        if ($relaunched.HasExited) { throw 'The relaunched process exited early.' }
+        if ($relaunched.MainWindowHandle -eq [IntPtr]::Zero -or $relaunched.MainWindowTitle -ne '千潭阁') {
+            return $false
+        }
+        $children = @(Get-InstalledProcesses | Where-Object { $_.WebChild })
+        $children.Count -eq 1 -and $children[0].ParentId -eq $relaunched.Id
+    } 35
     $restartElevated = [UpdateElevation]::Elevated($relaunched.Handle)
     Write-Host "PASS  Installed $target, matched package digest and relaunched. TokenElevation=$restartElevated"
     # NSIS RunAsUser may drop the diagnostic environment. If so, reopen the

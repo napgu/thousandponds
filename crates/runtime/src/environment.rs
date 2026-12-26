@@ -5,6 +5,7 @@ mod install;
 mod machine;
 #[cfg(all(test, target_arch = "x86_64", any(target_os = "linux", windows)))]
 mod tests;
+mod transfer;
 
 use machine::Machine;
 use serde::Deserialize;
@@ -67,6 +68,19 @@ pub(crate) enum Request {
         environment_id: String,
         confirm_id: String,
     },
+    #[serde(rename = "import_environment_project")]
+    ImportProject {
+        environment_id: String,
+        path: String,
+        files: Value,
+        authorized: bool,
+    },
+    #[serde(rename = "export_environment_project")]
+    ExportProject {
+        environment_id: String,
+        path: String,
+        authorized: bool,
+    },
     #[serde(rename = "import_environment")]
     Import {
         environment_id: String,
@@ -89,7 +103,11 @@ pub(crate) struct Guest {
 
 impl Guest {
     pub fn call(&self, request: Value) -> Result<Value, String> {
-        self.machine.call(request, Duration::from_secs(30))
+        let seconds = match request["op"].as_str() {
+            Some("import_tree" | "export_tree") => 40,
+            _ => 30,
+        };
+        self.machine.call(request, Duration::from_secs(seconds))
     }
     pub fn close(&self, id: Uuid) -> Result<(), String> {
         self.machine.close(id)
@@ -282,6 +300,8 @@ impl Manager {
             | Start { environment_id }
             | Stop { environment_id }
             | Delete { environment_id, .. }
+            | ImportProject { environment_id, .. }
+            | ExportProject { environment_id, .. }
             | Import { environment_id, .. }
             | Export { environment_id, .. } => Some(environment_id),
         };
@@ -377,6 +397,23 @@ impl Manager {
                 }
                 states.remove(&id);
                 fs::remove_dir_all(&tomb).map_err(|_|"已解除绑定，但磁盘文件清理失败，请检查 environments-v1 下的 removed 目录。")?;
+            }
+            ImportProject {
+                path,
+                files,
+                authorized: true,
+                ..
+            } => {
+                let guest = self.guest(&id)?;
+                return transfer::import(&guest, &path, files);
+            }
+            ExportProject {
+                path,
+                authorized: true,
+                ..
+            } => {
+                let guest = self.guest(&id)?;
+                return transfer::export(&guest, &path);
             }
             Import {
                 path,

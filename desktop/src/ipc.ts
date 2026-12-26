@@ -1,6 +1,4 @@
 import { version as codexVersion } from '../../scripts/codex.json'
-import type { TerminalRequest, TerminalReply } from './terminalProtocol'
-
 export type ID = string
 export type Cli = 'codex' | 'claude' | 'opencode'
 export type CodexSource = 'bundled' | 'local'
@@ -99,6 +97,9 @@ export type ConnectRequest =
   | { op: 'start_connect' }
   | { op: 'connect_status'; connectionId: ID }
   | { op: 'cancel_connect'; connectionId: ID }
+
+type TerminalRequest = import('./terminalProtocol').TerminalRequest
+type TerminalReply = import('./terminalProtocol').TerminalReply
 
 export type Command =
   | TerminalRequest

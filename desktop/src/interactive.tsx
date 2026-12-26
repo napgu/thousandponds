@@ -1,12 +1,12 @@
 import { version as codexVersion } from '../../scripts/codex.json'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { FolderOpen, SquareTerminal } from 'lucide-react'
 import { clients, codexModes, codexNames, type Cli, type CodexMode, type CodexSource, type ConnectionMode, type Project } from './ipc'
 import { Select } from './select'
 import { DirectoryAccess, projectPaths } from './project'
 import { useApp } from './state'
 import { browser, closeTerminal, dispatch } from './transport'
-import { LiveTerminal } from './terminal'
+import { LiveTerminal, useTerminalLaunch } from './terminal'
 import type { TerminalSession } from './terminalProtocol'
 
 type Options = {
@@ -41,19 +41,9 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
   const [system, setSystem] = useState(false)
   const [approved, approve] = useState(false)
   const [starting, setStarting] = useState(false)
-  const pending = useRef(false)
+  const { mounted, pending, projectSummary } = useTerminalLaunch(!!selected)
   const disabled = busy || starting
   const client = clients[backend]
-  const projectSummary = useRef<HTMLElement>(null)
-  const mounted = useRef(false)
-  useEffect(() => {
-    mounted.current = true
-    if (selected) {
-      projectSummary.current?.focus({ preventScroll: true })
-      projectSummary.current?.scrollIntoView({ block: 'start' })
-    }
-    return () => { mounted.current = false }
-  }, [])
   const inline = web && !system
   const codex = inline && backend === 'codex'
   const full = codex && permission === 'full_access'
@@ -122,8 +112,9 @@ function Launch({ initial, selected, initialMode, initialSource, initialPermissi
           <summary>终端要求</summary>
           <p>
             Windows x64 使用系统控制台。支持原版 Codex {codexVersion}、Claude Code 2.1.351 和 OpenCode
-            2.6.1 的本机 .exe，不运行 WSL 或脚本。Linux 请安装受支持的图形终端。启动失败时不会切换账号或提交单次文本任务。
+            2.6.1 的本机 .exe，不运行 WSL 或脚本。Linux 外部终端支持 xterm 或 xfce4-terminal。启动失败时不会切换账号或提交单次文本任务。
           </p>
+          {!web && <p>当前执行端在 Linux 上仅支持 Debian 13 的 xterm 398-1。</p>}
         </details>}
       </header>
       {!native && !web ? (

@@ -9,6 +9,23 @@ import type { TerminalSession } from './terminalProtocol'
 import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 
+// Each native picker result remounts the form. Focus the new authorization
+// target, and let an in-flight open dispose its PTY if the form has closed.
+export function useTerminalLaunch(selected: boolean) {
+  const pending = useRef(false)
+  const projectSummary = useRef<HTMLElement>(null)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    if (selected) {
+      projectSummary.current?.focus({ preventScroll: true })
+      projectSummary.current?.scrollIntoView({ block: 'start' })
+    }
+    return () => { mounted.current = false }
+  }, [selected])
+  return { mounted, pending, projectSummary }
+}
+
 export function LiveTerminal({ session }: { session: TerminalSession }) {
   const { show, terminalClose } = useApp()
   const [state, setState] = useState<TerminalState>('connecting')

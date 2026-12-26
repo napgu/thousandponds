@@ -168,7 +168,10 @@ export function usePonds() {
   }, [notice])
 
   function show(next: Modal | null) {
-    if (lock.current) return
+    // A preferences write refreshes the snapshot but never changes the view
+    // or opens a dialog. Allow dismissal while retaining the mutation lock.
+    const dismissPreferences = !next && modal?.name === 'settings' && savingPreferences
+    if (lock.current && !dismissPreferences) return
     // The dialog's X, Escape and browser back should offer the same confirmation
     // as the terminal's own stop button while an interactive process is running.
     if (!next && modal?.name === 'interactive' && terminalClose.current && !terminalClose.current()) return
@@ -204,7 +207,7 @@ export function usePonds() {
       // Never restore an approval or change the target of an in-flight operation.
       if (lock.current || modal) {
         try { history.pushState(view, '') } catch { /* History may be unavailable. */ }
-        if (!lock.current) show(null)
+        if (modal) show(null)
         return
       }
       setError('')
@@ -213,7 +216,7 @@ export function usePonds() {
     }
     window.addEventListener('popstate', restore)
     return () => window.removeEventListener('popstate', restore)
-  }, [view, modal])
+  }, [view, modal, savingPreferences])
   async function pickProject(select: (project: Project) => void, previousProjectId?: ID) {
     if (lock.current || offline) return
     lock.current = true

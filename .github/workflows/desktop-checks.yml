@@ -103,6 +103,9 @@ jobs:
         run: cargo test --locked -p thousandponds-runtime --lib agent::tests::project -- --ignored --test-threads=1 --nocapture
       - name: Check native project picker IPC permissions
         run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml packaged_capability_allows_only_the_main_window_to_dispatch
+      - name: Verify signed updater vectors, origin and redirect policy
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml update
       - name: Verify both Codex sources, multi-root access and interaction with loopback providers
         if: runner.os == 'Linux'
         env:

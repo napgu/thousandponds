@@ -189,6 +189,8 @@ enum Request {
     AddMemory {
         assistant_id: String,
         body: String,
+        #[serde(default, deserialize_with = "present")]
+        environment_id: Option<String>,
     },
     ReviewMemory {
         id: String,
@@ -945,8 +947,12 @@ impl Desktop {
                 db.retry(&task_id).map_err(|e| e.to_string())?;
                 None
             }
-            AddMemory { assistant_id, body } => Some(
-                db.add_memory(&assistant_id, &body)
+            AddMemory {
+                assistant_id,
+                body,
+                environment_id,
+            } => Some(
+                db.add_memory_in_environment(&assistant_id, &body, environment_id.as_deref())
                     .map_err(|e| e.to_string())?
                     .id,
             ),

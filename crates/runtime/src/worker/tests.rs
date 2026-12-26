@@ -170,6 +170,37 @@ fn bound_assistant_rejects_one_shot_cli_before_host_submission() {
     app.shutdown();
 }
 
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[test]
+fn new_memories_require_the_binding_shown_to_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = desktop(dir.path(), "127.0.0.1:0".parse().unwrap());
+    let owner = create(&app, "记忆", Value::Null);
+    let id = send(
+        &app,
+        json!({"op":"create_environment", "assistantId":owner, "template":"debian13",
+            "accelerator":"tcg", "trustedTest":true, "cpus":1, "memoryMib":1024,
+            "diskGib":1, "confirmed":true}),
+    );
+    let mut req = json!({"op":"add_memory","assistantId":owner,"body":"环境内记忆"});
+    assert_eq!(app.dispatch(req.clone())["ok"], false);
+    for scope in [Value::Null, json!(Uuid::new_v4())] {
+        req["environmentId"] = scope;
+        assert_eq!(app.dispatch(req.clone())["ok"], false);
+    }
+    req["environmentId"] = id.clone();
+    send(&app, req.clone());
+    send(
+        &app,
+        json!({"op":"delete_environment","environmentId":id,"confirmId":id}),
+    );
+    assert_eq!(app.dispatch(req)["ok"], false);
+    let state = snapshot(&app);
+    assert_eq!(state["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(state["memories"][0]["environmentId"], id);
+    app.shutdown();
+}
+
 #[test]
 fn update_gate_rejects_writes_and_recovers_after_failed_handoff() {
     let dir = tempfile::tempdir().unwrap();

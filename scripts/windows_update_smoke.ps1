@@ -34,6 +34,7 @@ Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class UpdateElevation {
     [DllImport("advapi32.dll", SetLastError=true)]
@@ -41,6 +42,26 @@ public static class UpdateElevation {
     [DllImport("advapi32.dll", SetLastError=true)]
     static extern bool GetTokenInformation(IntPtr token, int info, out int value, int bytes, out int used);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    delegate bool Visit(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int GetWindowTextW(IntPtr hwnd, StringBuilder title, int count);
+
+    public static bool VisibleLauncher(int process, string title) {
+        bool found = false;
+        EnumWindows((hwnd, _) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != process || !IsWindowVisible(hwnd)) return true;
+            var text = new StringBuilder(256);
+            GetWindowTextW(hwnd, text, text.Capacity);
+            found = text.ToString().StartsWith(title, StringComparison.Ordinal);
+            return !found;
+        }, IntPtr.Zero);
+        return found;
+    }
 
     public static bool Elevated(IntPtr process) {
         if (!OpenProcessToken(process, 8, out var token)) throw new Win32Exception();
@@ -247,16 +268,16 @@ try {
     if ($relaunched.Id -eq $app.Id) { throw 'The launcher did not restart.' }
     # The shared executable uses the console subsystem for ConPTY. Windows
     # WaitForInputIdle rejects such a process even when WebView2 is visible.
-    # Require the new process to own a visible launcher and its web service.
-    $null = Wait-Result 'new launcher window and private web service' {
+    # The launcher starts its web child only when a link is requested.
+    # Test-Settings checks ownership after the real browser opens below.
+    $null = Wait-Result 'new visible launcher window' {
         $relaunched.Refresh()
         if ($relaunched.HasExited) { throw 'The relaunched process exited early.' }
-        if ($relaunched.MainWindowHandle -eq [IntPtr]::Zero -or $relaunched.MainWindowTitle -ne '千潭阁') {
-            return $false
-        }
-        $children = @(Get-InstalledProcesses | Where-Object { $_.WebChild })
-        $children.Count -eq 1 -and $children[0].ParentId -eq $relaunched.Id
+        [UpdateElevation]::VisibleLauncher($relaunched.Id, '千潭阁')
     } 35
+    if (@(Get-InstalledProcesses | Where-Object { $_.WebChild }).Count -ne 0) {
+        throw 'The updated launcher started a web service before a link was requested.'
+    }
     $restartElevated = [UpdateElevation]::Elevated($relaunched.Handle)
     Write-Host "PASS  Installed $target, matched package digest and relaunched. TokenElevation=$restartElevated"
     # NSIS RunAsUser may drop the diagnostic environment. If so, reopen the

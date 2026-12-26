@@ -367,11 +367,7 @@ impl Boot {
         command
             .current_dir(dir)
             .env_clear()
-            .stdin(if cfg!(windows) {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
+            .stdin(Stdio::piped())
             .stdout(if cfg!(windows) {
                 Stdio::null()
             } else {
@@ -438,6 +434,9 @@ impl Boot {
         #[cfg(windows)]
         {
             command
+                // Unattached input only wakes QEMU's main loop. It is never
+                // connected to the guest, a monitor or any RPC data.
+                .args(["-chardev", "stdio,id=pond-wake"])
                 .env("SystemRoot", env::var_os("SystemRoot").ok_or(QEMU)?)
                 .env("TMP", dir)
                 .env("TEMP", dir);

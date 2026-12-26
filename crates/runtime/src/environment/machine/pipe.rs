@@ -79,3 +79,37 @@ impl Link {
         writeln!(file.get_mut(), "{}", self.nonce).map_err(|_| PIPE)
     }
 }
+
+// QEMU's Win32 pipe backend polls PeekNamedPipe via a polling callback.
+// Unlike stdio, it does not register an event that wakes the main loop.
+// An idle WHPX guest can therefore sleep past the RPC deadline. Signal
+// the unattached stdio backend only while an exchange is outstanding.
+// The byte is a constant, never a command, credential or guest payload.
+// See QEMU chardev/char-win.c and util/main-loop.c (os_host_main_loop_wait).
+pub(super) fn wake_on_request(child: &mut Child) -> Result<mpsc::Sender<bool>, &'static str> {
+    let mut input = child.stdin.take().ok_or(PIPE)?;
+    let (tx, rx) = mpsc::channel::<bool>();
+    thread::Builder::new()
+        .name("pond-vmm-wake".into())
+        .spawn(move || {
+            while let Ok(active) = rx.recv() {
+                if !active {
+                    continue;
+                }
+                // Keep waking for frames exceeding the kernel pipe buffer.
+                // A broken pipe or a dropped supervisor ends the helper.
+                loop {
+                    if input.write_all(b".").is_err() {
+                        return;
+                    }
+                    match rx.recv_timeout(Duration::from_millis(10)) {
+                        Ok(false) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        _ => {}
+                    }
+                }
+            }
+        })
+        .map_err(|_| THREAD)?;
+    Ok(tx)
+}

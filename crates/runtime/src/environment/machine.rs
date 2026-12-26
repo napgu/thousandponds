@@ -243,15 +243,18 @@ fn supervise(
         BufReader::new(child.stdout.take().expect("QEMU stdout pipe")),
     );
     #[cfg(windows)]
-    let mut output = match boot.link.connect(&mut child) {
-        Ok(file) => BufReader::new(file),
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = tx.send(Err(e.into()));
-            return;
-        }
-    };
+    let (mut output, wake) =
+        match boot.link.connect(&mut child).and_then(|file| {
+            pipe::wake_on_request(&mut child).map(|wake| (BufReader::new(file), wake))
+        }) {
+            Ok(link) => link,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = tx.send(Err(e.into()));
+                return;
+            }
+        };
     let process = Arc::new(Mutex::new(child));
     if tx.send(Ok(process.clone())).is_ok() {
         // One request at a time. A broken frame, EOF, or abandoned caller is
@@ -263,9 +266,13 @@ fn supervise(
                 Err(_) => break,
             };
             #[cfg(windows)]
-            if req.id == 0
-                && let Err(reason) = boot.link.authorize(&mut output)
-            {
+            if let Err(reason) = wake.send(true).map_err(|_| OFFLINE).and_then(|()| {
+                if req.id == 0 {
+                    boot.link.authorize(&mut output)
+                } else {
+                    Ok(())
+                }
+            }) {
                 let _ = terminate(&process);
                 let _ = req.response.send(Err(reason.into()));
                 break;
@@ -276,6 +283,8 @@ fn supervise(
                 .write_all(&req.frame)
                 .map_err(|_| OFFLINE)
                 .and_then(|_| wire::read(&mut output, req.id));
+            #[cfg(windows)]
+            let _ = wake.send(false);
             match reply {
                 Ok(value) => {
                     if req.response.send(value).is_err() {

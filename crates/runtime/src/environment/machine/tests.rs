@@ -110,6 +110,18 @@ fn persistence(spec: Config) {
     assert!(!vm.running());
     assert_eq!(vm.usage(), None);
     let rebooted = start(false);
+    #[cfg(windows)]
+    {
+        // Reproduce switching back to a quiet second VM. The request must
+        // wake a sleeping main loop without relying on any other guest I/O.
+        thread::sleep(Duration::from_secs(5));
+        let begin = Instant::now();
+        let got = rebooted
+            .call(json!({"op":"read","path":"hello"}), Duration::from_secs(8))
+            .unwrap();
+        assert_eq!(got, "guest");
+        println!("POND_IDLE_RPC_MS={}", begin.elapsed().as_millis());
+    }
     assert_eq!(
         rpc(&rebooted, json!({"op":"read","path":"hello"})).unwrap(),
         "guest"

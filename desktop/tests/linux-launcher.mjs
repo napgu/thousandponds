@@ -1,6 +1,6 @@
 // Only run inside test_linux_launcher.py's fresh Xvfb, D-Bus and XDG home.
 import { execFileSync, spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, expect } from '@playwright/test'
@@ -23,7 +23,7 @@ async function focus(title, pid) {
 
 // WebKit may still be painting when the window becomes visible. A successful
 // copy in this private X server proves the button is interactive. Discard
-// the copied link and activate Open exactly once to obtain a fresh ticket.
+// the copied link and click Open once, even if GTK lost keyboard focus.
 async function activateLauncher() {
   const win = await focus('千潭阁')
   const check = `
@@ -47,7 +47,13 @@ if not re.fullmatch(rb"http://127[.]0[.]0[.]1:[1-9][0-9]{0,4}/#ticket=[a-f0-9]{6
       return true
     } catch { return false }
   }, { message: 'The launcher did not copy a local link', timeout: 30_000 }).toBe(true)
-  keys('Return')
+  const size = xdo('getwindowgeometry', '--shell', win)
+  const width = Number(size.match(/^WIDTH=(\d+)$/m)?.[1])
+  const height = Number(size.match(/^HEIGHT=(\d+)$/m)?.[1])
+  if (width < 340 || height < 240 || !width || !height) throw Error('Unexpected launcher geometry')
+  xdo('windowraise', win)
+  xdo('windowfocus', '--sync', win)
+  xdo('mousemove', '--window', win, String(Math.floor(width / 2)), '109', 'click', '1')
   return xdo('getwindowpid', win)
 }
 
@@ -58,6 +64,8 @@ export async function launch(program) {
   app.unref()
   const pid = await activateLauncher()
   const profile = join(process.env.HOME, 'browser/DevToolsActivePort')
+  await expect.poll(() => existsSync(join(process.env.HOME, 'handler-invoked')),
+    { message: 'Default browser handler was not invoked', timeout: 15_000 }).toBe(true)
   let port
   await expect.poll(() => {
     try { port = Number(readFileSync(profile, 'utf8').split('\n')[0]) } catch { return false }

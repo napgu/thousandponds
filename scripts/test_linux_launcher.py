@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -36,14 +37,31 @@ def desktop_env(home):
     chrome = env.get("CHROMIUM_PATH") or shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome or not Path(chrome).is_absolute() or any(c in str(home) + chrome for c in '%"\\\n'):
         raise ValueError("Expected a local Chrome executable and ordinary temporary directory")
-    (home / "xdg/mimeapps.list").write_text(
-        "[Default Applications]\nx-scheme-handler/http=ponds-browser.desktop;\n")
-    (home / "data/applications/ponds-browser.desktop").write_text(
+    # Register the handler in both the desktop's default list and GIO's
+    # application database. In particular a minimal Xvfb session has no
+    # desktop daemon to notice a newly written .desktop file.
+    types = ("x-scheme-handler/http", "x-scheme-handler/https", "text/html")
+    associations = "".join(kind + "=ponds-browser.desktop;\n" for kind in types)
+    applications = home / "data/applications"
+    (home / "xdg/mimeapps.list").write_text("[Default Applications]\n" + associations)
+    (applications / "mimeinfo.cache").write_text("[MIME Cache]\n" + associations)
+    browser = home / "ponds-browser"
+    # Keep the ticket out of all logs. Only record whether the OS actually
+    # invoked the handler. Do not change Chrome's sandbox or launch environment.
+    browser.write_text(
+        "#!/bin/sh\nset -eu\n"
+        'test "$#" -eq 1\ncase "$1" in http://127.0.0.1:*/\\#ticket=*) ;; *) exit 2;; esac\n'
+        'touch "$HOME/handler-invoked"\n'
+        f'exec {shlex.quote(chrome)} "--user-data-dir=$HOME/browser" --remote-debugging-port=0 '
+        '--no-first-run --no-default-browser-check --disable-background-networking '
+        '--password-store=basic --ozone-platform=x11 "$1"\n')
+    browser.chmod(0o700)
+    (applications / "ponds-browser.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=ThousandPonds test browser\n"
-        "MimeType=x-scheme-handler/http;\n"
-        f'Exec="{chrome}" "--user-data-dir={home}/browser" --remote-debugging-port=0 '
-        "--no-first-run --no-default-browser-check --disable-background-networking "
-        "--password-store=basic --ozone-platform=x11 %u\n")
+        f'MimeType={";".join(types)};\nExec="{browser}" %u\n')
+    default = subprocess.check_output(["gio", "mime", types[0]], env=env)
+    if b"ponds-browser.desktop" not in default.splitlines()[0]:
+        raise RuntimeError("GIO did not select the test browser")
     env["PONDS_LAUNCHER_TEST"] = "1"
     return env
 

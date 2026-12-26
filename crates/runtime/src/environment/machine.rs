@@ -146,11 +146,18 @@ impl Machine {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match self.call(json!({"op":"close","session":id}), Duration::from_secs(10)) {
-                Ok(_) => return Ok(()),
+                Ok(Value::Null) => return Ok(()),
                 Err(e) if e == BUSY && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(25))
                 }
-                Err(e) => return Err(e),
+                _ => {
+                    // Never leave a shell or tool running after the owner
+                    // loses its session handle, even on a guest cleanup error.
+                    terminate(&self.process)?;
+                    return Err(
+                        "无法确认客机进程已回收，已强制停止该环境。请重新启动并检查工作区。".into(),
+                    );
+                }
             }
         }
     }

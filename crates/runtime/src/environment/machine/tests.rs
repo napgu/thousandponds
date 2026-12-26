@@ -100,7 +100,19 @@ fn persistence(spec: Config) {
         rpc(&rebooted, json!({"op":"read","path":"hello"})).unwrap(),
         "guest"
     );
+    // A valid close is acknowledged. If the guest then rejects another
+    // close, the supervisor must not leave an unconfirmed session alive.
+    let id = uuid::Uuid::new_v4();
+    rpc(
+        &rebooted,
+        json!({"op":"open","session":id,"kind":"shell","cols":80,"rows":24}),
+    )
+    .unwrap();
+    rebooted.close(id).unwrap();
+    assert!(rebooted.running());
     let process = rebooted.process.clone();
+    assert!(rebooted.close(id).unwrap_err().contains("强制停止"));
+    assert!(!running(&process));
     drop(rebooted);
     assert!(!running(&process));
 }

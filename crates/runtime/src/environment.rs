@@ -101,16 +101,58 @@ pub(crate) struct Guest {
     source: Option<CodexSource>,
 }
 
+// Only a successful open creates a lease. Normal paths must report cleanup
+// errors. The guard also closes a session if setup or its worker unwinds.
+pub(crate) struct GuestSession {
+    guest: Arc<Guest>,
+    id: Uuid,
+    closed: OnceLock<Result<(), String>>,
+}
+
+impl GuestSession {
+    pub fn call(&self, mut request: Value) -> Result<Value, String> {
+        if self.closed.get().is_some() {
+            return Err(UNAVAILABLE.into());
+        }
+        request["session"] = json!(self.id);
+        self.guest.call(request)
+    }
+
+    pub fn close(&self) -> Result<(), String> {
+        self.closed
+            .get_or_init(|| self.guest.machine.close(self.id))
+            .clone()
+    }
+}
+
+impl Drop for GuestSession {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
 impl Guest {
+    pub fn open(self: &Arc<Self>, mut request: Value) -> Result<(GuestSession, Value), String> {
+        let id = Uuid::new_v4();
+        request["op"] = json!("open");
+        request["session"] = json!(id);
+        let info = self.call(request)?;
+        Ok((
+            GuestSession {
+                guest: self.clone(),
+                id,
+                closed: OnceLock::new(),
+            },
+            info,
+        ))
+    }
+
     pub fn call(&self, request: Value) -> Result<Value, String> {
         let seconds = match request["op"].as_str() {
             Some("import_tree" | "export_tree") => 40,
             _ => 30,
         };
         self.machine.call(request, Duration::from_secs(seconds))
-    }
-    pub fn close(&self, id: Uuid) -> Result<(), String> {
-        self.machine.close(id)
     }
     pub fn running(&self) -> bool {
         self.machine.running()

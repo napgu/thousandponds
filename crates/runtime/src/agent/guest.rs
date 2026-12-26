@@ -2,7 +2,7 @@
 //! machinery as local tasks. Only the byte transport changes. A private
 //! in-memory duplex pipe carries stdin/stdout, without a host TCP listener.
 use super::{Job, Protocol, Result, TurnError, invalid, native, relay, rpc, stopped};
-use crate::environment::Guest;
+use crate::environment::GuestSession;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
@@ -15,7 +15,6 @@ use tokio::{
     sync::{mpsc as queue, oneshot},
     time::sleep,
 };
-use uuid::Uuid;
 
 type Request = (Value, oneshot::Sender<Result<String>>);
 pub(super) type ProviderReceiver = queue::Receiver<Request>;
@@ -26,21 +25,14 @@ impl Monitor {
         // The worker still checks its lease after a successful close.
         self.0
             .upgrade()
-            .is_none_or(|s| s.0.running() && s.call(json!({"op":"alive"})).is_ok_and(|v| v == true))
+            .is_none_or(|s| s.call(json!({"op":"alive"})).is_ok_and(|v| v == true))
     }
 }
 
-struct Session(Arc<Guest>, Uuid);
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.0.close(self.1);
-    }
-}
+struct Session(GuestSession);
 
 impl Session {
-    fn call(&self, mut request: Value) -> Result<Value> {
-        request["session"] = json!(self.1);
+    fn call(&self, request: Value) -> Result<Value> {
         self.0.call(request).map_err(TurnError::Interrupted)
     }
 
@@ -103,9 +95,11 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Option<String>> {
         .get_args()
         .map(|s| s.to_str().ok_or_else(invalid))
         .collect::<Result<Vec<_>>>()?;
-    let session = Arc::new(Session(guest, Uuid::new_v4()));
-    let info = session.call(json!({"op":"open","kind":"agent","args":args,
-        "catalog":native::catalog_value(&service.model,task.project),"cols":100,"rows":32}))?;
+    let (lease, info) = guest
+        .open(json!({"kind":"agent","args":args,
+        "catalog":native::catalog_value(&service.model,task.project),"cols":100,"rows":32}))
+        .map_err(TurnError::Interrupted)?;
+    let session = Arc::new(Session(lease));
     let pid = info["pid"]
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
@@ -180,7 +174,7 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Option<String>> {
             tokio::select! {res=drive=>res,res=session.pump(pipe,tx)=>res,res=cancel=>res}
         });
         drop(adapter);
-        drop(session);
+        session.0.close().map_err(TurnError::Interrupted)?;
         result
     })
 }

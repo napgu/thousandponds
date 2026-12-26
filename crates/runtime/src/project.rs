@@ -434,19 +434,22 @@ impl Job<'_> {
             }))?;
             use base64::{Engine, engine::general_purpose::STANDARD};
             use std::time::{Duration, Instant};
-            let session = Uuid::new_v4();
-            {
+            let (session, _) = {
                 let _lock = self.projects.edits.lock().map_err(|_| invalid())?;
                 permit.check(self)?;
                 self.record_project(&format!("环境 {env} 执行 {fixed}"))?;
-                request(json!({"op":"open","kind":"run","session":session,"command":fixed}))?;
-            }
+                guest
+                    .open(json!({"kind":"run","command":fixed}))
+                    .map_err(TurnError::Failed)?
+            };
             let run = || {
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let mut bytes = Vec::new();
                 while Instant::now() < deadline {
                     permit.check(self)?;
-                    let frame = request(json!({"op":"poll","session":session}))?;
+                    let frame = session
+                        .call(json!({"op":"poll"}))
+                        .map_err(TurnError::Failed)?;
                     let chunk = STANDARD
                         .decode(frame["data"].as_str().ok_or_else(invalid)?)
                         .map_err(|_| invalid())?;
@@ -466,7 +469,7 @@ impl Job<'_> {
                 Err(TurnError::Failed("环境命令超过 20 秒，已请求停止。".into()))
             };
             let result = run();
-            guest.close(session).map_err(TurnError::Interrupted)?;
+            session.close().map_err(TurnError::Interrupted)?;
             return result;
         }
         let path = args["path"].as_str().ok_or_else(invalid)?;

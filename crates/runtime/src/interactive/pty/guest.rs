@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     credentials::{Vault, service_key},
-    environment::{Guest, Manager},
+    environment::Manager,
     worker::Runtime,
 };
 use thousandponds_core::{Protocol, Store};
@@ -66,22 +66,6 @@ impl Opening {
 
 pub(super) fn allowed(v: &Value) -> bool {
     Opening::parse(v).is_ok()
-}
-
-struct Remote {
-    vm: Arc<Guest>,
-    id: Uuid,
-}
-impl Remote {
-    fn send(&self, mut message: Value) -> Result<Value, String> {
-        message["session"] = json!(self.id);
-        self.vm.call(message)
-    }
-}
-impl Drop for Remote {
-    fn drop(&mut self) {
-        let _ = self.vm.close(self.id);
-    }
 }
 
 impl Terminals {
@@ -161,10 +145,9 @@ impl Terminals {
             return Err("请先关闭一个交互终端。".into());
         }
         let id = Uuid::new_v4();
-        let remote = Remote { vm, id };
-        remote.send(
-            json!({"op":"open","kind":open.backend,"args":args,"cols":open.cols,"rows":open.rows}),
-        )?;
+        let (remote, _) = vm.open(json!({
+            "kind":open.backend,"args":args,"cols":open.cols,"rows":open.rows
+        }))?;
         let db = db.clone();
         let output = Arc::new(Mutex::new(Output::new()));
         let buffer = output.clone();
@@ -182,12 +165,12 @@ impl Terminals {
                             break;
                         }
                         for bytes in rx.try_iter().take(8) {
-                            remote.send(json!({"op":"write","data":STANDARD.encode(&*bytes)}))?;
+                            remote.call(json!({"op":"write","data":STANDARD.encode(&*bytes)}))?;
                         }
                         if let Some(s) = sizes.try_iter().last() {
-                            remote.send(json!({"op":"resize","cols":s.cols,"rows":s.rows}))?;
+                            remote.call(json!({"op":"resize","cols":s.cols,"rows":s.rows}))?;
                         }
-                        let mut frame = remote.send(json!({"op":"poll"}))?;
+                        let mut frame = remote.call(json!({"op":"poll"}))?;
                         let data = STANDARD
                             .decode(frame["data"].as_str().ok_or(CLOSED)?)
                             .map_err(|_| CLOSED)?;
@@ -207,13 +190,22 @@ impl Terminals {
                             let body = runtime
                                 .environment_response(&service.service, &key, &body)
                                 .map_err(|_| "专属环境模型请求失败。")?;
-                            remote.send(json!({"op":"reply","status":200,"body":body}))?;
+                            // A slow provider may finish after the owner closes
+                            // this terminal or revokes its service binding.
+                            if end.try_recv() != Err(mpsc::TryRecvError::Empty)
+                                || buffer.lock().map_err(|_| CLOSED)?.last_client.elapsed()
+                                    >= DISCONNECT
+                            {
+                                break;
+                            }
+                            bound(&db, &open.assistant_id, sid)?;
+                            remote.call(json!({"op":"reply","status":200,"body":body}))?;
                         }
                     }
                     Ok(())
                 };
                 let result = pump();
-                drop(remote);
+                let result = remote.close().and(result);
                 let mut out = buffer.lock().map_err(|_| CLOSED)?;
                 if result.is_err() {
                     out.push("\r\n专属环境终端已中断，请检查环境和模型授权。\r\n".as_bytes())

@@ -136,7 +136,7 @@ export function usePonds() {
         } else setOffline('后台未返回兼容的水域数据。请确认网页服务和执行端使用相同版本。')
       })
       .catch(() => setOffline(browser
-        ? '无法连接本机后台。请确认网页服务和执行端正在运行，页面会自动重连。'
+        ? '无法连接本机后台。页面会自动重试。若网页服务已重启，请从启动器重新打开网页，或使用独立服务的新链接。'
         : '无法连接本机后台，请从千潭阁桌面应用打开。'))
       .finally(() => {
         polling.current = null

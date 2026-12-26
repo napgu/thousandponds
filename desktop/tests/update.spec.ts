@@ -207,6 +207,77 @@ test('失败和 IPC 中断不回显底层异常，不自动重发安装请求', 
   expect(attempts).toBe(2)
 })
 
+test('网页安装回执 503 后仍跟踪下载和安装，状态读取短暂断开也不重复提交', async ({ page }) => {
+  // Simulate the IPC deadline independently of the download. No installer,
+  // GitHub endpoint or platform credential is used by this browser test.
+  const timeout = gate()
+  const actions: UpdateRequest[] = []
+  let update: UpdateStatus = { ...initial, phase: 'available', candidate }
+  let interruptRead = false
+  await page.route('**/api/v1/session', route => route.fulfill({ json: { token: 'synthetic' } }))
+  await page.route('**/api/v1/commands', async route => {
+    const request = route.request().postDataJSON()
+    if (request.op === 'snapshot') {
+      const webFeatures = { installed: true, projectPicker: true, nativeTerminal: false, terminal: false, fullAccess: false }
+      return route.fulfill({ json: { ok: true, snapshot: { ...snapshot, webFeatures } } })
+    }
+    const unavailable = () => route.fulfill({ status: 503, json: { ok: false, error: '未收到执行端的有效回执。' } })
+    if (request.op === 'update_status') {
+      if (interruptRead) {
+        interruptRead = false
+        return unavailable()
+      }
+      return route.fulfill({ json: { ok: true, update } })
+    }
+    actions.push(request)
+    if (request.op === 'install_update') {
+      update = { ...update, phase: 'downloading', downloaded: 524288 }
+      await timeout.wait
+      interruptRead = true
+      update = { ...update, downloaded: 1048576 }
+    }
+    return unavailable()
+  })
+  await page.goto('/#ticket=isolated')
+  await page.getByRole('button', { name: '全局设置' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('checkbox', { name: '确认退出千潭阁并安装此版本' }).check()
+  await dialog.getByRole('button', { name: '下载并安装' }).click()
+  const progress = dialog.getByRole('progressbar', { name: '下载进度' })
+  try {
+    await expect(progress).toHaveAttribute('value', '524288')
+  } finally {
+    timeout.finish()
+  }
+  await expect(progress).toHaveAttribute('value', '1048576')
+  await expect(dialog.getByRole('button', { name: '检查更新' })).toBeDisabled()
+  await expect(dialog.getByRole('radio', { name: '预览版' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: '下载并安装' })).toHaveCount(0)
+  update = { ...update, phase: 'installing' }
+  await expect(dialog).toContainText('正在安装，千潭阁即将退出')
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  expect(actions).toEqual([{ op: 'install_update', version: candidate.version, channel: 'stable', authorized: true }])
+})
+
+test('检查回执中断后只读状态直到检查完成，展示新候选但不代为授权', async ({ page }) => {
+  let update = initial
+  const s = await settings(page, async (request) => {
+    if (request.op === 'check_update') {
+      update = { ...initial, phase: 'checking' }
+      throw Error('private-fixture-marker')
+    }
+    return { ok: true, update }
+  })
+  await s.check.click()
+  await expect.poll(() => s.calls.filter(request => request.op === 'update_status').length).toBeGreaterThan(1)
+  await expect(s.check).toBeDisabled()
+  update = { ...initial, phase: 'available', candidate }
+  await expect(s.confirm).not.toBeChecked()
+  await expect(s.install).toBeDisabled()
+  await expect(s.dialog.getByRole('alert')).toHaveCount(0)
+  expect(s.calls.filter(request => request.op !== 'update_status')).toEqual([{ op: 'check_update' }])
+})
+
 test('显式打开设置时即使 WebView 尚未报告可见也能读取本地版本', async ({ page }) => {
   await page.addInitScript(() => {
     document.addEventListener('click', () => {

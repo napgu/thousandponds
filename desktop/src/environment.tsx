@@ -249,13 +249,19 @@ function Manage({ env }: { env: Environment }) {
           </span>
         </div>
         <code>{env.id}</code>
-        <div className="vm-quotas">
+        <div className="vm-quotas" role="group" aria-label="环境资源配额">
           <span><Cpu size={16} />{env.cpus} vCPU</span>
           <span><MemoryStick size={16} />{env.memoryMib} MiB</span>
           <span><HardDrive size={16} />{env.diskGib} GiB</span>
         </div>
         <small>{accelerators[env.accelerator]} · /workspace{env.pid && ' · QEMU PID ' + env.pid}
           {env.codexSource && ' · ' + agentEngine(env.codexSource)}</small>
+        {(running || starting) && env.pid && (
+          <div className="vm-usage" role="group" aria-label="QEMU 宿主资源用量">
+            <span>累计 CPU 时间 <b>{env.cpuMs == null ? '暂无数据' : (env.cpuMs / 1000).toFixed(1) + ' 秒'}</b></span>
+            <span>宿主驻留内存 <b>{env.residentMib == null ? '暂无数据' : env.residentMib + ' MiB'}</b></span>
+          </div>
+        )}
       </section>
       {env.accelerator === 'tcg' && <p className="warning">{tcgNote}</p>}
       {env.error && <p role="alert" className="warning">{env.error}</p>}

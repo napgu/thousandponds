@@ -11,6 +11,11 @@ dialog.environment-dialog { width: min(560px,94vw); max-height: 94dvh }
 .vm-status { display: grid; gap: 10px }
 .vm-quotas { display: grid; gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); font-size: 13px }
 .vm-quotas span { flex-wrap: wrap; gap: 5px }
+.vm-usage {
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+  border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; color: var(--muted);
+}
+.vm-usage b { font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap }
 .vm-delete summary { color: #a43f35 }
 .vm-transfer input[type=file] { height: auto; padding-block: 7px }
 @media (max-width: 390px) {

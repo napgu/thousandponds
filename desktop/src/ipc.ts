@@ -15,6 +15,8 @@ export type Environment = EnvironmentSpec & {
   state: 'starting' | 'running' | 'stopped' | 'error'
   error?: string | null
   pid?: number | null
+  cpuMs?: number | null
+  residentMib?: number | null
   codexSource?: CodexSource | null
 }
 export type EnvironmentHost = {

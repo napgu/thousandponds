@@ -23,18 +23,16 @@ fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 
 
-def exercise(program, home, upstream):
-    config, first, second = fixture.setup_projects(home, upstream)
+def desktop_env(home):
     env = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "CHROMIUM_PATH")
            if key in os.environ}
-    env.update(HOME=str(home), CODEX_HOME=str(config), TMPDIR=str(home / "tmp"),
+    env.update(HOME=str(home), TMPDIR=str(home / "tmp"),
                LC_ALL="C.UTF-8", GDK_BACKEND="x11", APPIMAGE_EXTRACT_AND_RUN="1",
                XDG_DATA_HOME=str(home / "data"), XDG_CONFIG_HOME=str(home / "xdg"),
                XDG_CACHE_HOME=str(home / "cache"), XDG_RUNTIME_DIR=str(home / "run"),
                XDG_CURRENT_DESKTOP="GNOME")
     for name in ("tmp", "data/applications", "xdg", "run", "cache"):
         (home / name).mkdir(parents=True, mode=0o700)
-    subprocess.run(["git", "init", "--quiet", second], env=env, check=True)
     chrome = env.get("CHROMIUM_PATH") or shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome or not Path(chrome).is_absolute() or any(c in str(home) + chrome for c in '%"\\\n'):
         raise ValueError("Expected a local Chrome executable and ordinary temporary directory")
@@ -47,6 +45,14 @@ def exercise(program, home, upstream):
         "--no-first-run --no-default-browser-check --disable-background-networking "
         "--password-store=basic --ozone-platform=x11 %u\n")
     env["PONDS_LAUNCHER_TEST"] = "1"
+    return env
+
+
+def exercise(program, home, upstream):
+    config, first, second = fixture.setup_projects(home, upstream)
+    env = desktop_env(home)
+    env["CODEX_HOME"] = str(config)
+    subprocess.run(["git", "init", "--quiet", second], env=env, check=True)
     request = json.dumps(dict(program=str(program), first=str(first), second=str(second),
                               prompts=fixture.PROMPTS, replies=fixture.REPLIES, version=fixture.VERSION))
     driver = ROOT / "desktop/tests/native-pty.mjs"

@@ -73,7 +73,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
                                f"Get-Content -LiteralPath {FILE}")
                 else:
                     command = (f'test "$PWD" = {shlex.quote(str(self.server.project))} && '
-                               f'test "$(cat {MARKER})" = {SEED} && printf %s {value} > {FILE} && cat {FILE}")
+                               f'test "$(cat {MARKER})" = {SEED} && printf %s {value} > {FILE} && cat {FILE}')
                 item = {"id": "fc_" + tag, "type": "function_call", "call_id": call_id,
                         "name": "exec_command", "status": "completed",
                         "arguments": json.dumps({"cmd": command, "login": False, "yield_time_ms": 25000})}

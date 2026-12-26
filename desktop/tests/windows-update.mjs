@@ -12,7 +12,7 @@ if (process.platform !== 'win32' || process.env.RUNNER_ENVIRONMENT !== 'github-h
 }
 
 const previous = '0.1.0'
-const next = '0.1.1-preview.1'
+const next = '0.1.1-preview.15'
 const assistant = '升级验收 Windows'
 async function exercise(page) {
   page.setDefaultTimeout(15_000)

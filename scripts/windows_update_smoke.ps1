@@ -20,7 +20,7 @@ $feed = Join-Path $data 'update-fixture'
 $preview = Join-Path $feed 'preview'
 $key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\千潭阁'
 $registration = "HKCU:\$key"
-$target = '0.1.1-preview.1'
+$target = '0.1.1-preview.15'
 if ($env:LOCALAPPDATA -ne $local -or !(Test-Path -LiteralPath $env:CARGO_TARGET_DIR -PathType Container)) {
     throw 'Expected the original runner environment and Cargo build directory.'
 }

@@ -189,6 +189,10 @@ enum Request {
     DeleteMemory {
         id: String,
     },
+    SetWebPreferences {
+        ctrl_to_send: bool,
+        default_delegation: bool,
+    },
     SetAutostart {
         enabled: bool,
     },
@@ -219,6 +223,7 @@ pub fn browser_command_allowed(value: &Value) -> bool {
             | ConnectStatus { .. }
             | CancelConnect { .. }
             | SaveConnect { .. }
+            | SetWebPreferences { .. }
             | SetAutostart { .. }
             | SubmitCli {
                 authorized: true,
@@ -546,6 +551,8 @@ impl Desktop {
                 let mut view = serde_json::to_value(db.snapshot().map_err(|e| e.to_string())?)
                     .map_err(|_| "无法读取本地数据。")?;
                 let projects = self.worker.projects();
+                let (ctrl, delegate) = db.web_preferences().map_err(|e| e.to_string())?;
+                view["webPreferences"] = json!({"ctrlToSend": ctrl, "defaultDelegation": delegate});
                 view["trustedProjects"] = json!(db.trusted_projects().map_err(|e| e.to_string())?);
                 view["projectApprovals"] = projects.inbox.pending(db);
                 view["reviewHistory"] = projects.inbox.history();
@@ -801,6 +808,14 @@ impl Desktop {
             }
             DeleteMemory { id } => {
                 db.delete_memory(&id).map_err(|e| e.to_string())?;
+                None
+            }
+            SetWebPreferences {
+                ctrl_to_send,
+                default_delegation,
+            } => {
+                db.set_web_preferences(ctrl_to_send, default_delegation)
+                    .map_err(|e| e.to_string())?;
                 None
             }
             SetAutostart { enabled } => {

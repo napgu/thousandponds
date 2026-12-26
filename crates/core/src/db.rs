@@ -200,6 +200,30 @@ impl Store {
         })
     }
 
+    pub fn web_preferences(&self) -> Result<(bool, bool)> {
+        Ok(self
+            .connect()?
+            .query_row(
+                "SELECT ctrl_to_send,default_delegation FROM web_preferences WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((false, true)))
+    }
+
+    pub fn set_web_preferences(&self, ctrl_to_send: bool, default_delegation: bool) -> Result<()> {
+        self.write(|db| {
+            db.execute(
+                "INSERT INTO web_preferences(id,ctrl_to_send,default_delegation) VALUES(1,?1,?2)
+                 ON CONFLICT(id) DO UPDATE SET ctrl_to_send=excluded.ctrl_to_send,
+                 default_delegation=excluded.default_delegation",
+                (ctrl_to_send, default_delegation),
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn update_channel(&self) -> Result<String> {
         let channel: String = self
             .connect()?

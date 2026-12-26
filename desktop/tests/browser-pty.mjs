@@ -153,7 +153,10 @@ api_key_model_discovery = false
   const web = launch('web')
   const link = () => web.out.match(/^http:\/\/127\.0\.0\.1:\d+\/#ticket=[a-f0-9]{64}$/m)?.[0]
   await expect.poll(() => !!link(), { timeout: 20_000 }).toBe(true)
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, env })
+  // Playwright creates its own temporary user-data-dir. Windows Chrome also
+  // needs the runner's normal system paths to recognize that distinct profile.
+  // Only the two service children receive the synthetic Codex environment.
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1400, height: 960 } })
   page.setDefaultTimeout(25_000)
   const dialog = page.getByRole('dialog')

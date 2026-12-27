@@ -55,13 +55,13 @@ jobs:
           package-manager-cache: false
       - run: rustup toolchain install 1.100.1 --profile minimal
       - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
-      - name: Build the .14 offline profile writer in isolation
+      - name: Build the .14 profile writer and rollback executor in isolation
         working-directory: target/preview14
-        run: cargo build --locked -p thousandponds-local --example web_fixture
+        run: cargo build --locked -p thousandponds-local --example web_fixture --bin thousandponds-executor
       - name: Build the new local package
         run: python -IB scripts/package_local.py
       - run: cargo build --locked -p thousandponds-local --example web_fixture
-      - name: Use Chrome to verify both packaged executables and migrate a disposable profile
+      - name: Use Chrome to verify both packaged executables, v5 migration and complete .14 restore
         shell: pwsh
         working-directory: desktop
         run: |

@@ -26,7 +26,7 @@ export type Modal =
   | { name: 'connect' }
   | { name: 'provider'; id?: ID }
   | { name: 'create'; parent: ID | null }
-  | { name: 'profile' | 'service'; id: ID }
+  | { name: 'profile' | 'service' | 'environment'; id: ID }
   | { name: 'record'; owner?: ID }
   | { name: 'settings' }
   | { name: 'processes' }
@@ -36,6 +36,7 @@ export type Modal =
   | { name: 'preapproval'; treeId: ID }
   | {
       name: 'interactive'
+      environmentId?: ID
       backend?: Cli
       project?: Project
       mode?: 'login' | 'api'
@@ -99,9 +100,12 @@ export function usePonds() {
   const [localPreferences, setLocalPreferences] = useState(loadPreferences)
   const [savingPreferences, setSavingPreferences] = useState<Preferences | null>(null)
   const preferences = savingPreferences ?? snapshot?.webPreferences ?? localPreferences
+  const preparation = snapshot?.environmentHost?.preparation
+  const changingEnvironment = preparation === 'preparing' || preparation === 'cancelling' ||
+    snapshot?.environments?.some(env => env.state === 'starting' || env.state === 'stopping')
   const pollingMs = snapshot?.codexProcesses.some((p) => p.endedAt === null) || snapshot?.tasks.some((task) =>
     task.status === 'queued' || task.status === 'running' || task.status === 'waiting',
-  ) ? 300 : 2500
+  ) ? 300 : changingEnvironment ? 1000 : 2500
   const lock = useRef(false)
   const terminalClose = useRef<(() => boolean) | null>(null)
   const polling = useRef<Promise<void> | null>(null)
@@ -247,6 +251,10 @@ export function usePonds() {
     setNotice('')
     setError('')
     let id: ID | null
+    const environmentChange = request.op === 'prepare_environment_image' || request.op === 'cancel_environment_image' ||
+      request.op === 'start_environment' || request.op === 'stop_environment' ||
+      request.op === 'import_environment' || request.op === 'import_environment_project' ||
+      request.op === 'configure_environment'
     try {
       // Drain the previous read before the mutation, and never retry a write on transport failure.
       if (polling.current) await polling.current
@@ -255,9 +263,14 @@ export function usePonds() {
         setError(reply.error)
         return
       }
-      if (!('id' in reply) || (request.op === 'open_interactive' && reply.id !== null) ||
-        (request.op === 'confirm_project_trust' && reply.id !== request.projectId)) throw Error()
-      id = reply.id
+      if (!('id' in reply)) {
+        if (!environmentChange && request.op !== 'delete_environment') throw Error()
+        id = null
+      } else {
+        if ((request.op === 'open_interactive' && reply.id !== null) ||
+          (request.op === 'confirm_project_trust' && reply.id !== request.projectId)) throw Error()
+        id = reply.id
+      }
       await refresh()
     } catch {
       setError(
@@ -273,6 +286,10 @@ export function usePonds() {
     }
     // Keep the settings sheet and its scroll position after inline changes.
     if (request.op === 'set_web_preferences') return
+    if (request.op === 'create_environment' || environmentChange) {
+      done?.(id)
+      return
+    }
     setModal(null)
     setNotice(message)
     done?.(id)

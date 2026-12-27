@@ -164,6 +164,14 @@ try {
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
   await pick('选择项目', child, '取消')
   console.log('PASS  Launcher, system browser, inherited trust and revocation')
+  if (installed) {
+    const { exerciseInstalledEnvironment } = await import('./installed-environment.mjs')
+    await exerciseInstalledEnvironment(page)
+    if (fixture.prepareVm) {
+      // Same authenticated launcher, after the failed environment was explicitly removed.
+      await exerciseInstalledEnvironment(page, { prepare: true, version: fixture.version })
+    }
+  }
 } finally {
   await stop()
   if (root) await rm(root, { recursive: true, force: true, maxRetries: 5 })

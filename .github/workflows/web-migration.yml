@@ -6,6 +6,7 @@ on:
       - scripts/test_native_pty.py
       - scripts/test_linux_launcher.py
       - scripts/test_windows_launcher.py
+      - scripts/pond_vm/**
       - scripts/test_linux_update.py
       - scripts/linux_update_fixture.py
       - scripts/prepare_release.py
@@ -114,7 +115,7 @@ jobs:
           - {os: windows-2022, package: local}
           - {os: ubuntu-22.04, package: appimage}
           - {os: windows-2022, package: nsis}
-    timeout-minutes: 55
+    timeout-minutes: ${{ matrix.package == 'nsis' && 75 || matrix.package == 'appimage' && 60 || 55 }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -126,7 +127,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         if: matrix.package != 'local'
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.package == 'nsis' && '3.13.17' || '3.13' }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
@@ -152,7 +153,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential curl wget file libwebkit2gtk-4.1-dev \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev squashfs-tools libfuse2 patchelf \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev squashfs-tools libfuse2 patchelf qemu-system-x86 \
             fcitx5-frontend-gtk3 ibus-gtk3 xvfb xauth xdotool dbus-x11 locales fonts-noto-cjk fcitx5 \
             fcitx5-pinyin fcitx5-module-xorg fcitx5-module-pinyinhelper libime-data-language-model ibus ibus-libpinyin
           sudo locale-gen zh_CN.UTF-8
@@ -166,9 +167,9 @@ jobs:
         run: |
           install -m755 target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/ThousandPonds.AppImage"
           bash scripts/test_appimage_ime.sh "$RUNNER_TEMP/ThousandPonds.AppImage"
-      - name: Open the registered browser and edit real files via the installed GTK picker and Codex
+      - name: Check AppImage with Chrome, GTK, verified guest preparation, TCG and KVM when detected
         if: matrix.package == 'appimage'
-        run: python -IB scripts/test_linux_launcher.py "$RUNNER_TEMP/ThousandPonds.AppImage"
+        run: python -IB scripts/test_linux_launcher.py "$RUNNER_TEMP/ThousandPonds.AppImage" --prepare-vm
       - name: Exercise the installed launcher, Chrome, directory picker, local confirmation and uninstall
         if: matrix.package == 'nsis'
         shell: pwsh
@@ -185,11 +186,34 @@ jobs:
           $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.water555.thousandponds'
           Rename-Item -LiteralPath (Join-Path $root 'local-v1') -NewName 'ordinary-smoke-v1'
           ./scripts/windows_update_smoke.ps1 -ConfirmDisposable
-      - name: Install and open the NSIS package as a fresh standard user and reconfirm trust after restart
-        if: ${{ !cancelled() && matrix.package == 'nsis' && steps.build_installer.outcome == 'success' }}
+      - name: Check standard-user NSIS, trust after restart, missing image, verified preparation, TCG and WHPX when detected
+        if: ${{ !cancelled() && matrix.package == 'nsis' && matrix.os == 'windows-2022' && steps.build_installer.outcome == 'success' }}
         shell: pwsh
         run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY_ID -ne '1500988729' -or $env:GITHUB_EVENT_NAME -ne 'pull_request' -or
+              [Environment]::OSVersion.Version.Build -ne 20348 -or $env:ProgramFiles -ne 'C:\Program Files') {
+            throw 'Disposable GitHub-hosted Windows Server 2022 PR runner required'
+          }
           $packages = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
           if ($packages.Count -ne 1) { throw 'Expected one unsigned test installer' }
-          ./scripts/windows_standard_smoke.ps1 -Installer $packages[0].FullName -ConfirmDisposable
+          # Use the normal discovery paths only on this disposable runner. No registration,
+          # PATH edits or VM environment overrides. The installed app must fetch the image.
+          $python = Join-Path $env:ProgramFiles 'Python313'
+          $qemu = Join-Path $env:ProgramFiles 'qemu'
+          foreach ($path in $python, $qemu, (Join-Path $env:ProgramFiles 'Python314')) {
+            if (Test-Path -LiteralPath $path) { throw 'Refusing an existing guest tool directory' }
+          }
+          if ($env:pythonLocation -ne (Join-Path $env:RUNNER_TOOL_CACHE 'Python\3.13.17\x64')) {
+            throw 'Expected the pinned setup-python tool cache'
+          }
+          $archive = Join-Path $env:RUNNER_TEMP ("qemu-" + [guid]::NewGuid() + ".exe")
+          Invoke-WebRequest 'https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261218.exe' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA512).Hash -ne 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8') { throw 'Unverified QEMU archive' }
+          $null = New-Item -ItemType Directory -Path $qemu, $python
+          7z x -y "-o$qemu" $archive
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath "$qemu\qemu-system-x86_64.exe" -PathType Leaf)) { throw 'QEMU extraction failed' }
+          Get-ChildItem -LiteralPath $env:pythonLocation -Force | Copy-Item -Recurse -Destination $python
+          & "$python\python.exe" -ISB -c "import hashlib, lzma, ssl, sys, tarfile, urllib.request; from pathlib import Path; assert sys.version_info[:3] == (3, 13, 17) and Path(sys.base_prefix) == Path(r'$python')"
+          if ($LASTEXITCODE) { throw 'Incomplete Windows Python runtime' }
+          ./scripts/windows_standard_smoke.ps1 -Installer $packages[0].FullName -ConfirmDisposable -PrepareVm

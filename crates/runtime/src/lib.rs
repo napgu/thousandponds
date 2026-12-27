@@ -3,6 +3,7 @@ pub mod app;
 pub mod cli;
 pub mod credentials;
 mod discovery;
+mod environment;
 #[cfg(any(unix, windows))]
 pub mod interactive;
 #[cfg(feature = "local-ipc")]

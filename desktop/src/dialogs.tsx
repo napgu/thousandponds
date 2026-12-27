@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { AlertCircle, ChevronRight, Server, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import {
-  agentEngine, dateTime, describe, protocols, shortId, unfinished, type Assistant, type CodexSource, type Service,
+  agentEngine, dateTime, describe, environmentOf, protocols, shortId, unfinished, vmStates,
+  type Assistant, type CodexSource, type Service,
 } from './ipc'
 import { Select } from './select'
 import { useApp, type Modal } from './state'
@@ -12,6 +13,7 @@ import { Interactive } from './interactive'
 import { GrantDetails, ProjectGrant, ProjectTrust, ReviewProject, TrustedProjects } from './project'
 import { UpdateSettings } from './updates'
 import { CredentialSettings } from './credentials'
+import { EnvironmentPanel } from './environment'
 
 function Submit({ label, disabled, danger }: { label: string; disabled?: boolean; danger?: boolean }) {
   const { busy, show } = useApp()
@@ -78,6 +80,7 @@ function Create({ parent }: { parent: string | null }) {
 
 function Profile({ a }: { a: Assistant }) {
   const { snapshot, active, who, show, write, go, busy } = useApp()
+  const env = environmentOf(snapshot, a.id)
   const children = active.filter((c) => c.parentId === a.id)
   const locked = snapshot.tasks.some((t) => t.assistantId === a.id && unfinished(t))
   return (
@@ -99,6 +102,11 @@ function Profile({ a }: { a: Assistant }) {
         <dt>上级删除权限</dt>
         <dd>{a.deletable ? '可删除' : '不可删除'}</dd>
       </dl>
+      {snapshot.environmentHost && <button className="outline" aria-label="专属环境"
+        onClick={() => show({ name: 'environment', id: a.id })}>
+        <Server size={15} />专属环境
+        <small>{env ? vmStates[env.state] : '当前使用本机'}</small>
+      </button>}
       <button className="outline" onClick={() => show({ name: 'service', id: a.id })}>
         <SlidersHorizontal size={15} />
         设置供应商和模型
@@ -118,7 +126,7 @@ function Profile({ a }: { a: Assistant }) {
       )}
       <hr />
       <p>
-        {children.length
+        {env ? '请先停机并删除这个助手的专属环境。' : children.length
           ? '请先处理所有下级助手。'
           : locked
             ? '请先完成或取消所有未结束的任务，包括已中断任务。'
@@ -126,7 +134,7 @@ function Profile({ a }: { a: Assistant }) {
       </p>
       <button
         className="text red"
-        disabled={busy || locked || children.length > 0}
+        disabled={busy || locked || !!env || children.length > 0}
         onClick={() =>
           show({
             name: 'confirm',
@@ -249,14 +257,18 @@ function ServiceForm({ a }: { a: Assistant }) {
 }
 
 function RecordMemory({ owner }: { owner?: string }) {
-  const { active, write, go } = useApp()
-  const [id, setId] = useState(owner ?? active[0]?.id ?? '')
+  const { active, snapshot, write, go } = useApp()
+  const recipient = (id: string) => ({ id, environmentId: environmentOf(snapshot, id)?.id })
+  const [{ id, environmentId }, choose] = useState(() => recipient(owner ?? active[0]?.id ?? ''))
   const [body, setBody] = useState('')
+  const stale = environmentId !== environmentOf(snapshot, id)?.id || !active.some(a => a.id === id)
+  const valid = !!body.trim() && !stale
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        void write({ op: 'add_memory', assistantId: id, body: body.trim() }, '已保留记忆', () =>
+        if (!valid) return
+        void write({ op: 'add_memory', assistantId: id, body: body.trim(), ...(environmentId && { environmentId }) }, '已保留记忆', () =>
           go({ name: 'memories', owner: id }),
         )
       }}
@@ -265,10 +277,16 @@ function RecordMemory({ owner }: { owner?: string }) {
       <label>
         所属助手
         <Select
-          label="所属助手" value={id} onChange={setId}
+          label="所属助手" value={id} onChange={next => {
+            const target = recipient(next)
+            if (environmentId !== target.environmentId || stale) setBody('')
+            choose(target)
+          }}
           options={active.map((a) => ({ value: a.id, label: describe(a) }))}
         />
       </label>
+      {stale ? <p role="alert" className="warning">助手或执行环境已变更。请关闭窗口后重新核对。</p>
+        : <p>记忆仅用于该助手的{environmentId ? <>专属环境 <bdi>{environmentId}</bdi></> : '本机任务'}。</p>}
       <label>
         记忆内容
         <textarea
@@ -280,7 +298,7 @@ function RecordMemory({ owner }: { owner?: string }) {
         />
       </label>
       <small>确认后，该助手可在后续模型请求中使用这条记忆。请勿填写密钥等敏感信息。</small>
-      <Submit label="确认保留" disabled={!body.trim() || !active.some((a) => a.id === id)} />
+      <Submit label="确认保留" disabled={!valid} />
     </form>
   )
 }
@@ -322,6 +340,7 @@ function Settings() {
           <small>
             助手模型服务在启动进程时选用此来源。{snapshot.cliTextSupported && 'Codex 单次文本任务在提交时固定来源。'}
             校验失败时停止，授权和计费方式不变。网页终端可单独选择 Codex 来源。系统终端中的 Codex 沿用上方来源，Claude Code 和 OpenCode 需本机安装。
+            {snapshot.environmentHost && '专属环境仅使用核验过的 Linux 版，切换后请停止并重新启动环境。'}
           </small>
           <label className="check">
             <input
@@ -394,7 +413,7 @@ function Body({ modal }: { modal: Modal }) {
     case 'interactive':
       return (
         <Interactive
-          initial={modal.backend} selected={modal.project} initialMode={modal.mode}
+          initial={modal.backend} selected={modal.project} initialMode={modal.mode} environmentId={modal.environmentId}
           initialSource={modal.source} initialPermission={modal.codexMode}
         />
       )
@@ -413,9 +432,11 @@ function Body({ modal }: { modal: Modal }) {
     case 'record':
       return <RecordMemory owner={modal.owner} />
     case 'profile':
+    case 'environment':
     case 'service': {
       const a = byId.get(modal.id)
       if (!a || a.deletedAt !== null) return <p id="dialog-title">此助手已删除。</p>
+      if (modal.name === 'environment') return <EnvironmentPanel assistant={a} />
       return modal.name === 'profile' ? <Profile a={a} /> : <ServiceForm a={a} />
     }
     case 'confirm':
@@ -457,6 +478,7 @@ export function Dialogs({ modal }: { modal: Modal }) {
     <dialog
       className={
         modal.name === 'interactive' ? 'terminal-dialog'
+          : modal.name === 'environment' ? 'environment-dialog'
           : modal.name === 'provider' || modal.name === 'connect' ? 'provider-dialog'
             : modal.name === 'create' || modal.name === 'service' ? 'binding-dialog' : undefined
       }

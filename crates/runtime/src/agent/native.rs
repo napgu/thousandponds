@@ -48,18 +48,22 @@ pub(super) fn configure_model(
     project: bool,
 ) -> Result<()> {
     let catalog = profile.join("models.json");
-    let capabilities = json!({"models":[{
+    let capabilities = catalog_value(model, project);
+    std::fs::write(&catalog, capabilities.to_string()).map_err(|_| stopped())?;
+    let path = catalog.to_str().ok_or_else(invalid)?;
+    cmd.args(["-c", &format!("model_catalog_json={}", json!(path))]);
+    Ok(())
+}
+
+pub(super) fn catalog_value(model: &str, project: bool) -> Value {
+    json!({"models":[{
         "slug":model, "display_name":model, "supported_reasoning_levels":[],
         "shell_type":"disabled","visibility":"list","supported_in_api":true,
         "priority":1, "base_instructions":responses::instructions(project),
         "supports_reasoning_summary_parameter":false, "support_verbosity":false,
         "truncation_policy":{"mode":"tokens","limit":10000},
         "experimental_supported_tools":[]
-    }]});
-    std::fs::write(&catalog, capabilities.to_string()).map_err(|_| stopped())?;
-    let path = catalog.to_str().ok_or_else(invalid)?;
-    cmd.args(["-c", &format!("model_catalog_json={}", json!(path))]);
-    Ok(())
+    }]})
 }
 
 fn sensitive() -> TurnError {
@@ -140,9 +144,16 @@ async fn next_action(job: &Job<'_>, rpc: &mut rpc::Session) -> Result<rpc::Event
 pub(super) async fn drive(job: &Job<'_>, rpc: &mut rpc::Session) -> Result<Option<String>> {
     let mut transient = super::Transient::default();
     let mut history = input(job)?;
-    timeout(Duration::from_secs(20), rpc.begin(job, Some(&history)))
-        .await
-        .map_err(|_| stopped())??;
+    timeout(
+        Duration::from_secs(if job.lease.task.environment_id.is_some() {
+            100
+        } else {
+            20
+        }),
+        rpc.begin(job, Some(&history)),
+    )
+    .await
+    .map_err(|_| stopped())??;
     for _ in 0..=MAX_ROUNDS {
         let event = timeout(Duration::from_secs(85), next_action(job, rpc))
             .await

@@ -100,18 +100,24 @@ fn invoke(db: &Connection, actor: &Task, config: &Service, action: Action) -> Re
         TaskStatus { task_id } => {
             let allowed: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1
-                AND initiator_id=?2 AND service_id=?3)",
-                [&task_id, owner, &config.id],
+                AND initiator_id=?2 AND service_id=?3 AND environment_id IS ?4)",
+                (&task_id, owner, &config.id, &actor.environment_id),
                 |r| r.get(0),
             )?;
             require(allowed, "只能查看自己在当前授权下分派的任务")?;
             report(&task(db, &task_id)?)
         }
         SuggestMemory { body } => {
-            let m = add(db, owner, Some(&actor.id), &body)?;
+            let m = add(
+                db,
+                owner,
+                Some(&actor.id),
+                actor.environment_id.as_deref(),
+                &body,
+            )?;
             json!({"id":m.id,"state":m.state})
         }
-        SearchMemory { query } => return Ok(Reply::Memories(search(db, owner, &query)?)),
+        SearchMemory { query } => return Ok(Reply::Memories(search(db, actor, &query)?)),
         Reject { .. } => return Err(Error::Invalid("不支持的工具或参数")),
     };
     Ok(Reply::Text(value))

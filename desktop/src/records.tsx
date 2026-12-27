@@ -6,6 +6,8 @@ import {
   type Snapshot,
   codexNames,
   describe,
+  environmentOf,
+  executionPlace,
   phases,
   states,
   memoryStates,
@@ -57,7 +59,7 @@ export function MemoryPage({ view }: { view: Extract<View, { name: 'memories' }>
   const visible = rows.filter((m) => !state || m.state === state)
   return (
     <div className="page memories">
-      <PageTitle title="记忆库" subtitle="助手只能使用自己的保留项。弃用后可随时恢复。">
+      <PageTitle title="记忆库" subtitle="助手只能使用自己在同一执行环境中的保留项。">
         <button
           className="primary"
           disabled={!active.length}
@@ -96,6 +98,8 @@ export function MemoryPage({ view }: { view: Extract<View, { name: 'memories' }>
         ) : (
           visible.map((m) => {
             const archived = !active.some((a) => a.id === m.assistantId)
+            const place = executionPlace(m.environmentId)
+            const current = (m.environmentId ?? null) === (environmentOf(snapshot, m.assistantId)?.id ?? null)
             return (
               <article key={m.id}>
                 <div className="row">
@@ -105,6 +109,7 @@ export function MemoryPage({ view }: { view: Extract<View, { name: 'memories' }>
                 </div>
                 <p className="copy">{m.body}</p>
                 <div className="row actions">
+                  <small title={m.environmentId ?? undefined}>{place}{!current && ' · 当前环境不使用'}</small>
                   {m.taskId ? (
                     <Jump onClick={() => go({ name: 'tasks', id: m.taskId! })}>
                       来源任务 · {shortId(m.taskId)}
@@ -121,7 +126,7 @@ export function MemoryPage({ view }: { view: Extract<View, { name: 'memories' }>
                         show({
                           name: 'confirm',
                           title: '保留这条记忆',
-                          detail: `${who(m.assistantId)} 将可在后续模型请求中使用这条记忆。\n\n${m.body}`,
+                          detail: `${who(m.assistantId)} 仅在以下执行环境的模型请求中可使用这条记忆。\n${place}\n\n${m.body}`,
                           command: { op: 'review_memory', id: m.id, state: 'retained' },
                           label: '确认保留',
                         })
@@ -328,6 +333,7 @@ function TaskDetails({ t, change }: { t: Task; change: (id: ID) => void }) {
       <dl>
         <dt>执行助手</dt>
         <dd>{who(t.assistantId)}</dd>
+        {t.environmentId && <><dt>执行位置</dt><dd>Linux 专属环境 · {t.environmentId}</dd></>}
         <dt>发起者</dt>
         <dd>{t.initiatorId && '助手 · '}{who(t.initiatorId)}</dd>
         {t.backend === 'responses' && (
@@ -340,6 +346,7 @@ function TaskDetails({ t, change }: { t: Task; change: (id: ID) => void }) {
             <dd>{t.project === undefined ? '暂无项目授权记录' : t.project
               ? '项目任务 · 仅本次任务树 · ' + (events.some((e) => e.kind === 'project')
                 ? '本级操作见执行记录' : '本级暂无项目操作记录')
+              : t.environmentId ? '本次未授权工作区。发送下一项任务时，选择虚拟机内的 /workspace 并确认授权。'
               : '本次未授权项目。若需访问本机目录，请为新任务点「选择项目」，选择一个或多个文件夹并确认授权。旧任务不会重跑。'}</dd>
           </>
         )}

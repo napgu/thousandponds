@@ -1,3 +1,6 @@
 # Keep the upstream notices byte-identical on Windows builds.
 desktop/src-tauri/codex-agent/*LICENSE text eol=lf
 desktop/src-tauri/codex-agent/NOTICE text eol=lf
+
+# The guest initramfs includes these bytes on every build host.
+scripts/pond_vm/* text eol=lf

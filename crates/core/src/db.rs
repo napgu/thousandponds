@@ -46,12 +46,14 @@ row_model!(Service {
     created_at
 });
 row_model!(Session {
+    environment_id,
     id,
     assistant_id,
     service_id,
     created_at
 });
 row_model!(Task {
+    environment_id,
     id,
     root_id,
     assistant_id,
@@ -72,6 +74,7 @@ row_model!(Task {
     updated_at
 });
 row_model!(Memory {
+    environment_id,
     id,
     assistant_id,
     task_id,

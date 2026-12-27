@@ -28,7 +28,7 @@ fn printable(text: &str) -> bool {
 
 // One syntax on all platforms. Never reinterpret Win32 device paths, alternate
 // streams, short-name aliases, or names whose displayed form is ambiguous.
-fn allowed(name: &str) -> bool {
+pub(super) fn allowed(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 255
         || !printable(name)

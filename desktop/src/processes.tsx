@@ -1,5 +1,5 @@
 import { Activity, ChevronRight } from 'lucide-react'
-import { codexModes, codexNames, shortId, states, tools, type CodexProcess, type ID, type Snapshot, type Task } from './ipc'
+import { codexModes, codexNames, executionPlace, shortId, states, tools, type CodexProcess, type ID, type Snapshot, type Task } from './ipc'
 import { Empty, Jump } from './shared'
 import { useApp, type View } from './state'
 
@@ -42,7 +42,8 @@ export function ProcessBadge({ p }: { p: CodexProcess }) {
 export function ProcessLink({ p }: { p: CodexProcess }) {
   const { view, go } = useApp()
   const selected = matchesProcess(p, view)
-  const label = `Codex 进程 #${p.id} · ${codexNames[p.source]} · ${status[p.status]}`
+  const label = `Codex 进程 #${p.id} · ${codexNames[p.source]} · ${status[p.status]}` +
+    (p.environmentId ? ' · ' + executionPlace(p.environmentId) : '')
   return (
     <li>
       <button
@@ -55,7 +56,7 @@ export function ProcessLink({ p }: { p: CodexProcess }) {
         <Activity size={15} />
         <span className="grow">
           <span className="cut">Codex 进程 #{p.id}</span>
-          <small>{p.source === 'bundled' ? '内置' : '本机'} <ProcessBadge p={p} /></small>
+          <small>{p.environmentId ? '虚拟机' : p.source === 'bundled' ? '内置' : '本机'} <ProcessBadge p={p} /></small>
         </span>
       </button>
     </li>
@@ -94,14 +95,16 @@ export function TaskExecution({ task, compact = false }: { task: Task; compact?:
   const { snapshot } = useApp()
   const execution = runner(task, snapshot.codexProcesses)
   const policy = !compact && codexPolicy(task)
-  return <small className="task-execution">{execution} · {taskScope(task, compact)}{policy && ' · ' + policy}</small>
+  return <small className="task-execution">{task.environmentId && executionPlace(task.environmentId) + ' · '}
+    {execution} · {taskScope(task, compact)}{policy && ' · ' + policy}</small>
 }
 
 export function ProcessFacts({ p, task, showTask }: { p: CodexProcess; task?: Task; showTask: boolean }) {
   const { go } = useApp()
   return (
     <dl>
-      <dt>进程号 PID</dt>
+      {p.environmentId && <><dt>执行位置</dt><dd>Linux 专属环境 · {p.environmentId}</dd></>}
+      <dt>{p.environmentId ? '虚拟机内 PID' : '进程号 PID'}</dt>
       <dd>{p.pid ?? '未取得'}</dd>
       {p.cliVersion && <><dt>已核验版本</dt><dd>Codex {p.cliVersion}</dd></>}
       {p.projectRootCount != null && <><dt>已核验项目目录</dt><dd>{p.projectRootCount} 个</dd></>}
@@ -155,6 +158,7 @@ export function CodexProcesses({ taskId }: { taskId?: ID }) {
                   <ProcessBadge p={p} />
                   <span className="grow">
                     <strong className="cut">
+                      {p.environmentId && executionPlace(p.environmentId) + ' · '}
                       {codexNames[p.source]}{task && (task.backend === 'codex' ? ' · 单次文本' : ' · 模型服务')}
                     </strong>
                     <small className="cut">

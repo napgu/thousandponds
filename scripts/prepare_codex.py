@@ -34,11 +34,21 @@ def target():
     return name
 
 
+def _file_digest(stream, algorithm):
+    if hasattr(hashlib, "file_digest"):
+        return hashlib.file_digest(stream, algorithm)
+    # The embedded guest builder also runs on Ubuntu 22.04's Python 3.10.
+    digest = hashlib.new(algorithm)
+    while chunk := stream.read(1024 * 1024):
+        digest.update(chunk)
+    return digest
+
+
 def verify(path, digest, size=None):
     if path.is_symlink() or not path.is_file() or (size is not None and path.stat().st_size != size):
         raise ValueError(f"Missing or incorrect Codex resource: {path.name}")
     with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+        if _file_digest(stream, "sha256").hexdigest() != digest:
             raise ValueError(f"Codex SHA-256 mismatch: {path.name}")
 
 
@@ -46,10 +56,10 @@ def version(name):
     return PINS["platforms"][name].get("version", PINS["version"])
 
 
-def download(path, name, size):
+def download(path, name, size, *, open_url=urlopen):
     url = f"https://registry.npmjs.org/@openai/codex/-/codex-{version(name)}-{name}.tgz"
     print(f"Fetching {url}", flush=True)
-    with urlopen(url, timeout=120) as src, path.open("xb") as dst:
+    with open_url(url, timeout=120) as src, path.open("xb") as dst:
         if src.status != 200 or src.geturl() != url:
             raise ValueError("Expected the official npm registry archive")
         while chunk := src.read(1024 * 1024):
@@ -63,11 +73,11 @@ def extract(archive, pin, binary):
     if archive.stat().st_size != pin["archiveSize"]:
         raise ValueError("Unexpected Codex archive size")
     with archive.open("rb") as src:
-        if hashlib.file_digest(src, "sha512").digest() != base64.b64decode(pin["sha512"], validate=True):
+        if _file_digest(src, "sha512").digest() != base64.b64decode(pin["sha512"], validate=True):
             raise ValueError("Codex archive SHA-512 mismatch")
         src.seek(0)
         if "archiveSha256" in pin:
-            if hashlib.file_digest(src, "sha256").hexdigest() != pin["archiveSha256"]:
+            if _file_digest(src, "sha256").hexdigest() != pin["archiveSha256"]:
                 raise ValueError("Codex GitHub archive SHA-256 mismatch")
             src.seek(0)
         prefix = f"package/vendor/{pin['vendor']}"
@@ -101,7 +111,7 @@ def previous_cache(binary, pin):
     if binary.stat().st_size == pin["size"]:
         return False
     with binary.open("rb") as src:
-        return hashlib.file_digest(src, "sha256").hexdigest() == pin["previousSha256"]
+        return _file_digest(src, "sha256").hexdigest() == pin["previousSha256"]
 
 
 def prepare(folder, name, *, check=False, archive=None):

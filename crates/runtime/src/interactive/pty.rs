@@ -119,8 +119,9 @@ fn parse(value: &Value) -> Result<Request, String> {
     Ok(request)
 }
 
+mod guest;
 pub(crate) fn terminal_allowed(value: &Value) -> bool {
-    parse(value).is_ok()
+    parse(value).is_ok() || guest::allowed(value)
 }
 
 struct Output {
@@ -170,6 +171,7 @@ struct Session {
     output: Arc<Mutex<Output>>,
     input: SyncSender<Zeroizing<Vec<u8>>>,
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    resize: Option<SyncSender<PtySize>>,
     stop: mpsc::Sender<()>,
     join: Option<thread::JoinHandle<Result<(), String>>>,
 }
@@ -299,6 +301,7 @@ impl Session {
             output,
             input,
             master,
+            resize: None,
             stop,
             join: Some(join),
         })
@@ -468,6 +471,10 @@ impl Terminals {
                     .map_err(|_| "终端输入队列已满或已断开。")?;
             }
             Request::Resize { cols, rows, .. } => {
+                if let Some(resize) = &session.resize {
+                    resize.try_send(size(cols, rows)?).map_err(|_| CLOSED)?;
+                    return Ok(json!({"ok":true}));
+                }
                 session
                     .master
                     .lock()

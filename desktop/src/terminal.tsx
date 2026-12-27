@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { SquareTerminal } from 'lucide-react'
-import { clients } from './ipc'
+import { clients, executionPlace } from './ipc'
 import { visiblePath } from './project'
 import { useApp } from './state'
 import { closeTerminal } from './transport'
@@ -83,7 +83,11 @@ export function LiveTerminal({ session }: { session: TerminalSession }) {
   return (
     <section className="terminal-live">
       <header>
-        <h2 id="terminal-title"><SquareTerminal size={20} />{clients[session.backend].name} · {session.mode === 'api' ? '独立 API' : '保留登录'}</h2>
+        <h2 id="terminal-title"><SquareTerminal size={20} />
+          {session.backend === 'shell' ? 'Shell' : clients[session.backend].name} · {session.environmentId
+            ? executionPlace(session.environmentId)
+            : session.mode === 'api' ? '独立 API' : '保留登录'}
+        </h2>
         <span className={'badge ' + (state === 'connected' ? 'succeeded' : 'waiting')} role="status">{status}</span>
       </header>
       <bdi dir="ltr">{visiblePath(session.paths[0])}

@@ -10,6 +10,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  Server,
   Settings2,
   SlidersHorizontal,
   SquareTerminal,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react'
 import {
   type Assistant, type CodexMode, type ID, type Project, type Task,
-  agentEngine, clients, codexModes, codexNames, shortId, unfinished,
+  agentEngine, clients, codexModes, codexNames, environmentOf, executionPlace, shortId, unfinished, vmStates,
 } from './ipc'
 import { Select } from './select'
 import { useApp } from './state'
@@ -29,9 +30,17 @@ import { projectPaths } from './project'
 export function Workspace({ assistant: a, selected }: { assistant: Assistant; selected?: ID | null }) {
   const { snapshot, active, go, show, who, serviceOf, busy, write, preferences, pickProject } = useApp()
   const service = serviceOf(a)
+  const env = environmentOf(snapshot, a.id)
+  const blocked = !env ? '' : env.template === 'debian13-shell' ? '此环境仅支持 Shell，不能运行助手任务。'
+    : env.state === 'stopping' ? '正在停止专属环境，请等待关机完成。'
+    : env.state === 'starting' ? '正在启动专属环境，请稍候。'
+    : env.state !== 'running' ? '专属环境未运行，请先启动环境。'
+    : env.codexSource && env.codexSource !== snapshot.codexSource ? 'Codex 来源已变更，请重启专属环境。' : ''
   const sessions = snapshot.sessions.filter((s) => s.assistantId === a.id).reverse()
+  const matches = (s: (typeof sessions)[number]) =>
+    s.serviceId === a.serviceId && (s.environmentId ?? null) === (env?.id ?? null)
   const [session, setSession] = useState<ID | null>(() =>
-    selected === undefined ? (sessions.find((s) => s.serviceId === a.serviceId)?.id ?? null) : selected,
+    selected === undefined ? (sessions.find(matches)?.id ?? null) : selected,
   )
   // Session changes stay in the current history entry. Reloading must not switch
   // a reply to the newest conversation, or carry a draft or authorization.
@@ -66,8 +75,8 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
   const secret = useRef<HTMLInputElement>(null)
   const draft = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
-  const cliText = snapshot.cliTextSupported
-  const fullAccess = snapshot.webFeatures?.fullAccess === true
+  const cliText = !env && snapshot.cliTextSupported
+  const fullAccess = !!env || snapshot.webFeatures?.fullAccess === true
   const cli = backend !== 'responses'
   const provider = backend === 'claude' ? 'Anthropic' : 'OpenAI'
   const tasks = session ? snapshot.tasks.filter((t) => t.assistantId === a.id && t.sessionId === session) : []
@@ -75,15 +84,18 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
   const recursive = session
     ? (first?.phase ?? 'standard') !== 'standard'
     : !!service?.allowDelegation && service.id === recursiveService
-  const old = !!session && sessions.find((s) => s.id === session)?.serviceId !== a.serviceId
+  const previous = sessions.find((s) => s.id === session)
+  const old = !!session && (!previous || !matches(previous))
   const waiting = tasks.some(unfinished)
   const stale = !cli && !!prompt && draftService !== a.serviceId
-  const canSend = !busy && !submitted && snapshot.workerRunning && !!prompt.trim() &&
+  const canSend = !busy && !blocked && !submitted && snapshot.workerRunning && !!prompt.trim() &&
     (cli ? cliText && hasKey && !!model.trim() : !old && !stale && service?.configured &&
       (codexMode !== 'full_access' || (fullAccess && !!project)))
   const children = active.filter((c) => c.parentId === a.id)
-  const memories = snapshot.memories.filter((m) => m.assistantId === a.id)
+  const memories = snapshot.memories.filter((m) =>
+    m.assistantId === a.id && (m.environmentId ?? null) === (env?.id ?? null))
   const openService = () => show({ name: 'service', id: a.id })
+  const manage = () => show({ name: 'environment', id: a.id })
 
   function selectProject(next: Project | null) {
     // Never carry Full Access to a different selection or the next task.
@@ -122,6 +134,7 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
       if (!service || (codexMode === 'full_access' && (!project || !fullAccess))) return
       const command = {
         op: 'submit', ...base, sessionId: session, serviceId: service.id,
+        ...(env && { environmentId: env.id }),
         codexMode, assistantInteraction,
         ...(recursive && { recursive }), ...(autonomous && { autonomous }),
       } as const
@@ -199,6 +212,9 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
             {a.parentId ? '支流 · 上级 ' + who(a.parentId) : '源泉'} · {shortId(a.id)}
           </p>
         </div>
+        {env && <button className="text vm-button" aria-label="管理专属环境" title={executionPlace(env.id)} onClick={manage}>
+          <Server size={16} /><span>{env.accelerator.toUpperCase()} · {vmStates[env.state]}</span>
+        </button>}
         <button className="text" aria-label="助手设置" title="助手设置" onClick={() => show({ name: 'profile', id: a.id })}>
           <Settings2 size={16} />
           <span>助手设置</span>
@@ -228,8 +244,9 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
                 ...sessions.map((s) => {
                   const first = snapshot.tasks.find((t) => t.sessionId === s.id)
                   const source = first?.initiatorId ? '来自助手 · ' + who(first.initiatorId) + ' · ' : ''
-                  const prefix = s.serviceId !== a.serviceId ? '历史 · ' : ''
-                  return { value: s.id, label: prefix + source + (first?.prompt.slice(0, 64) ?? '') + ' · ' + shortId(s.id) }
+                  const prefix = matches(s) ? '' : '历史 · '
+                  const place = env || s.environmentId ? executionPlace(s.environmentId) + ' · ' : ''
+                  return { value: s.id, label: prefix + place + source + (first?.prompt.slice(0, 64) ?? '') + ' · ' + shortId(s.id) }
                 }),
               ]}
             />
@@ -251,7 +268,8 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
                   {cli
                     ? '只处理本次文本。要操作项目，请打开交互式 CLI。'
                     : service
-                      ? project
+                      ? env && !project ? '点「选择项目」可授权此环境的 /workspace。未授权时只聊天，不使用本机目录。'
+                      : project
                         ? '发送前请核对全部目录、写入权限和模型服务。'
                         : '点「选择项目」可选择一个或多个目录，无需 Git 仓库。首次使用时请确认信任，发送前再授权本次任务。'
                       : cliText
@@ -332,7 +350,8 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
                   </label>
                   <small id="interaction-note">
                     {codexMode === 'full_access'
-                      ? fullAccess ? '将取消 Codex 文件和网络沙箱。' : '当前执行端不可用，请重新选择审批模式。'
+                      ? env ? '仅取消虚拟机内 Codex 沙箱，不授予宿主权限。'
+                      : fullAccess ? '将取消 Codex 文件和网络沙箱。' : '当前执行端不可用，请重新选择审批模式。'
                       : assistantInteraction ? '助手可答技术问题。Codex 原生询问和授权由你处理。' : '问题直接交给你，不改变审批模式。'}
                   </small>
                 </div>
@@ -387,7 +406,7 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
                 <FolderOpen size={15} />
                 {project.paths.length > 1 && <strong>{project.paths.length} 个目录</strong>}
                 <bdi className="grow" dir="ltr" tabIndex={0}>{projectPaths(project)}</bdi>
-                {snapshot.webFeatures?.projectPicker !== false && <button
+                {!env && snapshot.webFeatures?.projectPicker !== false && <button
                   className="text project-pick" disabled={busy || project.paths.length >= 16}
                   title="向本次项目添加其他目录，最多 16 个，不能重复或相互包含"
                   onClick={() => void pickProject(selectProject, project.id)}
@@ -404,7 +423,7 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
             )}
             {!cli && old ? (
               <div className="row">
-                <p className="grow">服务已变更，旧会话仅供查看。</p>
+                <p className="grow">{(previous?.environmentId ?? null) !== (env?.id ?? null) ? '执行环境已变更，旧会话仅供查看。' : '服务已变更，旧会话仅供查看。'}</p>
                 <button className="text" disabled={busy} onClick={() => openSession(null)}>
                   另开会话
                 </button>
@@ -451,11 +470,13 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
                   <span className="cut">{service?.model ?? '配置服务'}</span>
                 </button>
               )}
-              {!cli && !old && service?.configured && (
+              {!cli && !old && service?.configured && !(env && project) && (
                 <button
-                  className="text project-pick" disabled={busy}
-                  title={project ? '重新选择全部目录' : '选择一个或多个文件夹，首次使用需确认信任。未选择时只聊天。'}
-                  onClick={() => void pickProject(selectProject)}
+                  className="text project-pick" disabled={busy || !!blocked}
+                  title={env ? '选择此环境内的 /workspace' : project ? '重新选择全部目录' : '选择一个或多个文件夹，首次使用需确认信任。未选择时只聊天。'}
+                  onClick={() => env
+                    ? selectProject({ id: env.id, environmentId: env.id, path: '/workspace', paths: ['/workspace'], pendingTrust: [] })
+                    : void pickProject(selectProject)}
                 >
                   <FolderOpen size={15} />
                   {project ? '更换项目' : '选择项目'}
@@ -468,7 +489,11 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
             </div>
           </div>
           <small className="foot">
+            {env && <button className="text" disabled={busy} onClick={manage}>
+              {executionPlace(env.id)}{env.accelerator === 'tcg' && ' · TCG 仅测试'}
+            </button>}
             {!snapshot.workerRunning ? '后台已停止，恢复运行后再提交。'
+              : blocked ? blocked
               : stale && !old ? '模型服务已变更，请核对并重新编辑草稿。'
               : cli && !cliText ? '当前执行端不支持单次文本，请改选助手模型服务。'
               : cli ? '在空目录运行，不附带历史或记忆。API 可能收费，文本和结果将保留在本机。'
@@ -476,6 +501,7 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
               : <>
                 {service?.configured && (
                   <span>{project ? '仅新任务使用此项目，发送前需授权'
+                    : env ? '未选择项目时仅聊天，不授权使用 /workspace。'
                     : '未授权项目。请选择项目并授权新任务。'}</span>
                 )}
                 {service && <span>{recursive
@@ -501,6 +527,11 @@ export function Workspace({ assistant: a, selected }: { assistant: Assistant; se
               <dt>管理链</dt>
               <dd>{a.deletable ? '可删除' : '不可删除'}</dd>
             </dl>
+            {snapshot.environmentHost && <button className="rail-action" onClick={manage}>
+              <Server size={16} />
+              <span className="cut">{env ? executionPlace(env.id) : '创建专属环境'}</span>
+              <ChevronRight size={15} />
+            </button>}
             <button className="rail-action" onClick={openService}>
               <SlidersHorizontal size={16} />
               <span className="cut">{service?.model ?? '配置模型服务'}</span>

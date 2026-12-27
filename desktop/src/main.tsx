@@ -21,7 +21,7 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react'
-import { dateTime, describe, unfinished, type Assistant } from './ipc'
+import { dateTime, describe, environmentOf, unfinished, type Assistant } from './ipc'
 import { AppState, useApp, usePonds } from './state'
 import { Avatar, Empty, Jump, Landscape, Status } from './shared'
 import { logout, startSession } from './transport'
@@ -92,6 +92,7 @@ function Brand() {
 function Sidebar() {
   const { view, go, show, snapshot, active, offline } = useApp()
   const roots = active.filter((a) => !a.parentId)
+  const env = view.name === 'assistant' && environmentOf(snapshot, view.id)
   const running = snapshot.codexProcesses.filter((p) => p.endedAt === null).length
   const processes = assistantProcesses(snapshot)
   const links = [
@@ -119,9 +120,9 @@ function Sidebar() {
           Codex 进程
           {running > 0 && <b>{running}</b>}
         </button>
-        <button aria-haspopup="dialog" onClick={() => show({ name: 'interactive' })}>
+        <button aria-haspopup="dialog" onClick={() => show({ name: 'interactive', ...(env && { environmentId: env.id }) })}>
           <SquareTerminal size={18} />
-          交互式 CLI
+          {env ? '交互式 CLI · 专属环境' : '交互式 CLI'}
           <ArrowUpRight size={15} className="push" />
         </button>
       </nav>
@@ -355,7 +356,10 @@ function App() {
           </div>
         )}
         {current && view.name === 'assistant' ? (
-          <Workspace key={current.id + ':' + (view.session ?? '')} assistant={current} selected={view.session} />
+          <Workspace
+            key={[current.id, view.session, environmentOf(snapshot, current.id)?.id].join(':')}
+            assistant={current} selected={view.session}
+          />
         ) : view.name === 'providers' ? (
           <ProviderPage />
         ) : view.name === 'tasks' ? (

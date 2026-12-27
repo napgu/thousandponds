@@ -80,6 +80,10 @@ pub(crate) fn archive(db: &Connection, target: &Assistant, by_assistant: bool) -
     )?;
     require(!children, "该助手仍有下级，不能删除")?;
     idle(db, &target.id)?;
+    require(
+        environments::binding(db, &target.id)?.is_none(),
+        "请先确认并删除该助手的专属环境。",
+    )?;
     db.execute(
         "UPDATE assistants SET deleted_at=?1,service_id=NULL WHERE id=?2",
         params![now(), target.id],

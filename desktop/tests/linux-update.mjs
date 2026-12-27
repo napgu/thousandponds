@@ -35,7 +35,7 @@ function checkProfile(channel) {
     { readOnly: true })
   try {
     expect(db.prepare('PRAGMA integrity_check').get().integrity_check).toBe('ok')
-    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(5)
+    expect(db.prepare('PRAGMA user_version').get().user_version).toBe(6)
     expect(db.prepare('SELECT count(*) AS n FROM services').get().n).toBe(0)
     expect(db.prepare('SELECT count(*) AS n FROM tasks').get().n).toBe(0)
     const rows = db.prepare('SELECT id, name FROM assistants').all()

@@ -17,7 +17,8 @@ use tokio::{net::TcpListener, sync::oneshot};
 use uuid::Uuid;
 
 pub(super) struct Relay {
-    pub listener: TcpListener,
+    pub listener: Option<TcpListener>,
+    pub guest: Option<tokio::sync::Mutex<super::guest::ProviderReceiver>>,
     pub host: String,
     pub token: String,
     pub tx: mpsc::Sender<Request>,
@@ -50,6 +51,16 @@ impl Relay {
             .map_err(|_| invalid())?
             .to_bytes();
         let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        self.resolve(body, job, prior, next).await
+    }
+
+    async fn resolve(
+        &self,
+        body: Value,
+        job: &Job<'_>,
+        prior: Option<&str>,
+        next: Option<Exchange>,
+    ) -> Result<Turn> {
         let last = body["input"]
             .as_array()
             .and_then(|items| items.last())
@@ -72,7 +83,22 @@ impl Relay {
         prior: Option<&str>,
         next: Option<Exchange>,
     ) -> Result<Turn> {
-        let socket = self.listener.accept().await.map_err(|_| stopped())?.0;
+        if let Some(rx) = &self.guest {
+            let (body, reply) = rx.lock().await.recv().await.ok_or_else(stopped)?;
+            let turn = self.resolve(body, job, prior, next).await?;
+            reply
+                .send(Ok(stream(&turn, &job.bound.service.model)))
+                .map_err(|_| stopped())?;
+            return Ok(turn);
+        }
+        let socket = self
+            .listener
+            .as_ref()
+            .ok_or_else(stopped)?
+            .accept()
+            .await
+            .map_err(|_| stopped())?
+            .0;
         let result = RefCell::new(None);
         let service = service_fn(|req| async {
             let turn = self.fetch(req, job, prior, next.clone()).await;

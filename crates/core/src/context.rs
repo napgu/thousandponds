@@ -9,6 +9,7 @@ pub(crate) fn add(
     db: &Connection,
     owner: &str,
     source: Option<&str>,
+    environment: Option<&str>,
     body: &str,
 ) -> Result<Memory> {
     require(bounded(body, 2000), "记忆正文需为 1 至 2000 个字符")?;
@@ -19,20 +20,20 @@ pub(crate) fn add(
         (MemoryState::Retained, Some(now()))
     };
     Ok(db.query_row(
-        "INSERT INTO memories(id,assistant_id,task_id,body,state,created_at,confirmed_at)
-        VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING *",
-        params![id(), owner, source, body, state, now(), confirmed],
+        "INSERT INTO memories(id,assistant_id,task_id,body,state,created_at,confirmed_at,environment_id)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8) RETURNING *",
+        params![id(), owner, source, body, state, now(), confirmed, environment],
         Memory::read,
     )?)
 }
 
-pub(crate) fn search(db: &Connection, owner: &str, query: &str) -> Result<Vec<String>> {
+pub(crate) fn search(db: &Connection, actor: &Task, query: &str) -> Result<Vec<String>> {
     require(bounded(query, 128), "检索词需为 1 至 128 个字符")?;
     list(
         db,
-        "SELECT id FROM memories WHERE assistant_id=?1 AND state='retained'
+        "SELECT id FROM memories WHERE assistant_id=?1 AND environment_id IS ?3 AND state='retained'
             AND instr(lower(body),lower(?2))>0 ORDER BY rowid DESC LIMIT 5",
-        [owner, query.trim()],
+        params![actor.assistant_id, query.trim(), actor.environment_id],
         |r| r.get(0),
     )
 }
@@ -40,7 +41,8 @@ pub(crate) fn search(db: &Connection, owner: &str, query: &str) -> Result<Vec<St
 // Keep literal recall bounded. Exact prompts are tried first. For a question
 // also try its words and adjacent pairs of Han characters, without sending
 // the user's entire library to a search service.
-fn recall(db: &Connection, owner: &str, prompt: &str) -> Result<Vec<Memory>> {
+fn recall(db: &Connection, current: &Task) -> Result<Vec<Memory>> {
+    let prompt = current.prompt.as_str();
     let mut terms = vec![];
     if prompt.trim().chars().count() <= 128 {
         terms.push(prompt.trim().to_owned());
@@ -67,13 +69,14 @@ fn recall(db: &Connection, owner: &str, prompt: &str) -> Result<Vec<Memory>> {
     }
     list(
         db,
-        "SELECT * FROM memories WHERE assistant_id=?1 AND state='retained'
+        "SELECT * FROM memories WHERE assistant_id=?1 AND environment_id IS ?4 AND state='retained'
             AND EXISTS(SELECT 1 FROM json_each(?2) WHERE instr(lower(body),lower(value))>0)
             ORDER BY instr(lower(body),lower(?3))>0 DESC,rowid DESC LIMIT 5",
         params![
-            owner,
+            current.assistant_id,
             serde_json::to_string(&terms)?,
-            (prompt.trim().chars().count() <= 128).then_some(prompt.trim())
+            (prompt.trim().chars().count() <= 128).then_some(prompt.trim()),
+            current.environment_id,
         ],
         Memory::read,
     )
@@ -111,8 +114,8 @@ fn history(db: &Connection, current: &Task) -> Result<(Vec<Value>, usize)> {
             let hits = list(
                 db,
                 "SELECT id,body FROM memories WHERE assistant_id=?1 AND state='retained'
-                AND id IN (SELECT value FROM json_each(?2)) ORDER BY rowid DESC",
-                params![current.assistant_id, ids],
+                AND environment_id IS ?3 AND id IN (SELECT value FROM json_each(?2)) ORDER BY rowid DESC",
+                params![current.assistant_id, ids, current.environment_id],
                 |r| Ok(json!({"id":r.get::<_,String>(0)?,"body":r.get::<_,String>(1)?})),
             )?;
             json!({"memories":hits}).to_string()
@@ -147,7 +150,22 @@ fn history(db: &Connection, current: &Task) -> Result<(Vec<Value>, usize)> {
 
 impl Store {
     pub fn add_memory(&self, assistant_id: &str, body: &str) -> Result<Memory> {
-        self.write(|db| add(db, assistant_id, None, body))
+        self.add_memory_in_environment(assistant_id, body, None)
+    }
+
+    pub fn add_memory_in_environment(
+        &self,
+        assistant_id: &str,
+        body: &str,
+        environment: Option<&str>,
+    ) -> Result<Memory> {
+        self.write(|db| {
+            require(
+                environments::binding(db, assistant_id)?.as_deref() == environment,
+                "助手执行环境已变更，请刷新并重新确认。",
+            )?;
+            add(db, assistant_id, None, environment, body)
+        })
     }
 
     pub fn review_memory(&self, id: &str, state: MemoryState) -> Result<()> {
@@ -182,7 +200,7 @@ impl Store {
             .ok_or(Error::Invalid("本机工具不读取会话和记忆"))?;
         let service = service(&tx, sid)?;
         let (history, round) = history(&tx, &current)?;
-        let memories = recall(&tx, &current.assistant_id, &current.prompt)?;
+        let memories = recall(&tx, &current)?;
         tx.commit()?;
         Ok(Context {
             service,

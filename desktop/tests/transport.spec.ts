@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Command, Snapshot } from '../src/ipc'
 import { connect, expectOnlySession } from './fixture'
 import { choose, combo, expectOptions } from './choices'
@@ -48,6 +50,124 @@ test('普通浏览器不伪造可用的本机后台', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('无法连接本机后台')
   await expect(page.locator('input')).toHaveCount(0)
+})
+
+test('项目目录仅在核对清单后上传，路径和编码错误阻断整次导入', async ({ page }, info) => {
+  const snapshot = sample()
+  snapshot.environmentHost = { platform: 'linux', qemu: true, image: true, hardware: false, detail: '' }
+  snapshot.environments = [{
+    id: 'guest', assistantId: 'assistant', accelerator: 'tcg', state: 'running',
+    template: 'debian13', cpus: 1, memoryMib: 1024, diskGib: 2,
+  }]
+  const calls: Command[] = []
+  await connect(page, async req => {
+    if (req.op === 'snapshot') return { ok: true, snapshot }
+    calls.push(req)
+    return { ok: true }
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('测试对象').click()
+  await button('管理专属环境').click()
+  await page.getByText('导入或导出项目目录', { exact: true }).click()
+  const picker = page.getByLabel('选择本机项目目录')
+  const send = button('确认导入项目')
+  const confirm = page.getByRole('checkbox', { name: /我已核对清单/ })
+  for (const [index, data] of ['\u0080', Buffer.of(255, 255), 'a'.repeat(65537)].entries()) {
+    const invalid = info.outputPath('invalid' + index)
+    mkdirSync(invalid, { recursive: true })
+    writeFileSync(join(invalid, 'file.txt'), data)
+    await picker.setInputFiles(invalid)
+    await expect(page.getByRole('alert')).toContainText('UTF-8')
+    await expect(send).toBeDisabled()
+  }
+  const folder = info.outputPath('demo')
+  mkdirSync(join(folder, 'node_modules'), { recursive: true })
+  writeFileSync(join(folder, 'node_modules', 'package.js'), 'ignore')
+  writeFileSync(join(folder, 'credentials.json'), 'ignore')
+  for (let i = 0; i < 8; i++) writeFileSync(join(folder, i + '.txt'), '\t'.repeat(65536))
+  await picker.setInputFiles(folder)
+  const list = page.getByRole('region', { name: '项目文件清单' })
+  await expect(list).toContainText('8 个文件 · 524288 字节')
+  await expect(list).toContainText('已跳过 2')
+  await confirm.check()
+  const root = page.getByLabel('环境内项目目录名')
+  for (const invalid of ['../files', '.env', 'dir/sub', 'ＣＯＮ', 'hello ', 'a:b', 'a\\b', 'a'.repeat(256)]) {
+    await root.fill(invalid)
+    await expect(confirm).toBeDisabled()
+    await expect(send).toBeDisabled()
+  }
+  await root.fill('project')
+  await expect(confirm).not.toBeChecked()
+  expect(calls).toEqual([])
+  await confirm.check()
+  await send.click()
+  await expect(page.getByText('已导入 /workspace/project，共 8 个文件。')).toBeVisible()
+  expect(calls).toHaveLength(1)
+  expect(Buffer.byteLength(JSON.stringify(calls[0]))).toBeLessThan(2 * 1024 * 1024)
+  expect(JSON.stringify(calls)).not.toContain('ignore')
+  await expectOnlySession(page)
+})
+
+test('镜像准备按次确认，支持取消、失败重试并保护手动镜像', async ({ page }) => {
+  const snapshot = sample()
+  const host: NonNullable<Snapshot['environmentHost']> = {
+    platform: 'windows', qemu: false, image: false, hardware: false, detail: '', python: false, preparation: 'idle',
+  }
+  snapshot.environmentHost = host
+  const requests: Command[] = []
+  await connect(page, async request => {
+    if (request.op === 'snapshot') return { ok: true, snapshot }
+    requests.push(request)
+    if (request.op === 'prepare_environment_image') host.preparation = 'preparing'
+    if (request.op === 'cancel_environment_image') host.preparation = 'cancelling'
+    return { ok: true }
+  })
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('测试对象').click()
+  await button('助手设置').click()
+  await button('专属环境').click()
+  await page.locator('.vm-prerequisites > summary').click()
+  const region = page.getByRole('region', { name: '镜像准备' })
+  const status = region.getByRole('status')
+  const confirm = region.getByRole('checkbox', { name: /我同意下载并核验/ })
+  const download = button('下载并准备镜像')
+  await expect(region).toContainText('python.org')
+  await expect(download).toHaveCount(0)
+  host.python = true
+  await refresh()
+  await expect(region).toContainText('205 MiB')
+  await expect(region).toContainText('代理设置不会传入虚拟机')
+  await expect(download).toBeDisabled()
+  expect(requests).toEqual([])
+  await confirm.check()
+  await download.click()
+  await expect(status).toHaveText('正在准备镜像')
+  await expect(region.getByRole('progressbar')).toBeVisible()
+  await button('取消准备').click()
+  await expect(status).toHaveText('正在取消')
+  await expect(button('取消准备')).toBeDisabled()
+  expect(requests).toEqual([{ op: 'prepare_environment_image', confirmed: true }, { op: 'cancel_environment_image' }])
+  host.preparation = 'error'
+  host.preparationError = '测试镜像校验失败'
+  await refresh()
+  await expect(region.getByRole('alert')).toHaveText(host.preparationError)
+  await expect(confirm).not.toBeChecked()
+  await expect(download).toBeDisabled()
+  await confirm.check()
+  await download.click()
+  await expect(status).toHaveText('正在准备镜像')
+  host.preparation = 'ready'
+  host.image = true
+  await refresh()
+  await expect(status).toHaveText('镜像已就绪')
+  await expect(download).toHaveCount(0)
+  host.preparation = 'external'
+  await refresh()
+  await expect(status).toHaveText('已指定外部镜像')
+  await expect(download).toHaveCount(0)
+  expect(requests).toHaveLength(3)
+  await expectOnlySession(page)
 })
 
 test('选择框中方向键只浏览，Escape 逐层退出，Tab 继续表单，不提前切换执行来源', async ({ page }) => {
@@ -1421,4 +1541,98 @@ test('任务和记忆可重置筛选，切换到关联任务时自动定位列�
   await reset.click()
   await expect(current).toBeInViewport({ ratio: 0.99 })
   await expect(page.locator('.task-info').getByText('整理完毕')).toBeInViewport({ ratio: 1 })
+})
+
+test('环境绑定变更撤销本机草稿与目录，不沿用旧会话、宿主终端或临时授权', async ({ page }) => {
+  const state = sample()
+  const calls: Command[] = []
+  const id = '7139afa9-dc20-4d27-8450-af23587b1328'
+  state.environmentHost = { platform: 'linux', qemu: true, image: true, hardware: false, detail: '' }
+  state.environments = []
+  state.sessions = [{ id: 'host-conversation', serviceId: 'v1', assistantId: 'assistant', createdAt: 1 }]
+  await connect(page, async req => {
+    if (req.op === 'snapshot') return { ok: true, snapshot: state }
+    calls.push(req)
+    if (req.op === 'pick_project') return { ok: true, project: {
+      id: 'local-id', path: '/host', paths: ['/host'], pendingTrust: [],
+    } }
+    return { ok: false, error: '测试拒绝执行' }
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('测试对象').click()
+  await page.getByLabel('任务文本').fill('本机草稿')
+  await button('选择项目').click()
+  await expect(page.locator('.project-path')).toContainText('/host')
+  state.environments = [{
+    id, assistantId: 'assistant', template: 'debian13', state: 'running', accelerator: 'tcg',
+    memoryMib: 1536, diskGib: 4, cpus: 1, codexSource: 'bundled',
+  }]
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(button('管理专属环境')).toBeVisible()
+  await expect(page.locator('.project-path')).toHaveCount(0)
+  await expect(page.getByLabel('任务文本')).toBeEmpty()
+  await choose(combo(page, '选择会话'), /历史 · 本机/)
+  await expect(page.locator('.compose')).toContainText('执行环境已变更')
+  await button('另开会话').click()
+  await page.getByLabel('任务文本').fill('仅聊天')
+  await button('发送').click()
+  await expect(page.getByRole('alert')).toContainText('测试拒绝执行')
+  expect(calls.at(-1)).toMatchObject({ op: 'submit', sessionId: null, environmentId: id })
+  expect(calls.at(-1)).not.toHaveProperty('projectId')
+  await button('选择项目').click()
+  await expect(page.locator('.project-path')).toContainText('/workspace')
+  await choose(combo(page, 'Codex 审批模式'), 'Full Access')
+  await button('发送').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('仅在虚拟机内生效')
+  await dialog.getByRole('checkbox', { name: /我有权共享/ }).check()
+  await expect(button('授权并发送')).toBeDisabled()
+  await dialog.getByRole('checkbox', { name: /启用 Full Access/ }).check()
+  await button('授权并发送').click()
+  await expect(dialog.getByRole('alert')).toContainText('测试拒绝执行')
+  expect(calls.at(-1)).toMatchObject({
+    op: 'submit', environmentId: id, projectId: id, projectAuthorized: true, fullAccessConfirmed: true,
+  })
+  expect(calls.filter(c => c.op === 'pick_project')).toHaveLength(1)
+  await button('取消').click()
+  await button('交互式 CLI · 专属环境').click()
+  await dialog.getByRole('radio', { name: /内置 Codex/ }).check()
+  await dialog.getByRole('radio', { name: '助手模型服务' }).check()
+  await expect(dialog).toContainText('https://example.invalid/v1/responses')
+  await dialog.getByRole('checkbox', { name: /我有权使用/ }).check()
+  await button('打开网页终端').click()
+  await expect(dialog.getByRole('alert')).toContainText('测试拒绝执行')
+  expect(calls.at(-1)).toMatchObject({
+    op: 'terminal_open', backend: 'codex', environmentId: id, projectId: id, serviceId: 'v1', mode: 'api',
+  })
+  await expect(button('打开网页终端')).toBeDisabled()
+  state.environments = []
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(dialog).toContainText('专属环境已停止或不可用')
+  await expect(dialog.getByRole('radio')).toHaveCount(0)
+  await button('关闭').click()
+  await button('新增记忆').click()
+  await expect(dialog).toContainText('本机任务')
+  await dialog.getByLabel('记忆内容').fill('仅供本机使用')
+  state.environments = [{
+    id, assistantId: 'assistant', template: 'debian13', state: 'stopped', accelerator: 'tcg',
+    memoryMib: 1536, diskGib: 4, cpus: 1,
+  }]
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(dialog.getByRole('alert')).toContainText('助手或执行环境已变更')
+  await expect(button('确认保留')).toBeDisabled()
+  expect(calls.some(req => req.op === 'add_memory')).toBe(false)
+  await button('取消').click()
+  await button('管理专属环境').click()
+  await button('编辑环境配置').click()
+  state.environments[0].state = 'stopping'
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(dialog.getByRole('status')).toHaveText('停止中')
+  await expect(button('停止环境')).toBeDisabled()
+  await expect(button('打开环境终端')).toBeDisabled()
+  await expect(button('启动环境')).toHaveCount(0)
+  await expect(button('编辑环境配置')).toHaveCount(0)
+  await expect(button('保存环境配置')).toHaveCount(0)
+  await expect(dialog.getByText('删除专属环境')).toHaveCount(0)
+  await expectOnlySession(page)
 })

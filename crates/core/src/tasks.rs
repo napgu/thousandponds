@@ -12,11 +12,16 @@ pub(crate) fn event(db: &Connection, task_id: &str, kind: &str, detail: &str) ->
     Ok(())
 }
 
-fn new_session(db: &Connection, assistant_id: &str, sid: &str) -> Result<String> {
+fn new_session(
+    db: &Connection,
+    assistant_id: &str,
+    sid: &str,
+    environment: Option<&str>,
+) -> Result<String> {
     let session = id();
     db.execute(
-        "INSERT INTO sessions(id,assistant_id,service_id,created_at) VALUES(?1,?2,?3,?4)",
-        params![session, assistant_id, sid, now()],
+        "INSERT INTO sessions(id,assistant_id,service_id,created_at,environment_id) VALUES(?1,?2,?3,?4,?5)",
+        params![session, assistant_id, sid, now(), environment],
     )?;
     Ok(session)
 }
@@ -83,6 +88,20 @@ pub(crate) fn enqueue(
         .service_id
         .as_deref()
         .filter(|_| backend == Backend::Responses);
+    let own = environments::binding(db, &owner.id)?;
+    let environment = if let Some(parent) = parent {
+        require(
+            own.is_none() || own == parent.environment_id,
+            "不能跨环境分派任务，请单独授权",
+        )?;
+        parent.environment_id.as_deref()
+    } else {
+        require(
+            backend == Backend::Responses || own.is_none(),
+            "专属环境禁止使用宿主机 CLI，请打开环境终端",
+        )?;
+        own.as_deref()
+    };
     let assignment;
     let session = if let Some(parent) = parent {
         require(sid == parent.service_id.as_deref(), "分派服务与上级不一致")?;
@@ -90,6 +109,7 @@ pub(crate) fn enqueue(
             db,
             &owner.id,
             sid.ok_or(Error::Invalid("下级没有模型服务"))?,
+            environment,
         )?;
         Some(assignment.as_str())
     } else {
@@ -98,8 +118,8 @@ pub(crate) fn enqueue(
     db.execute(
         "INSERT INTO tasks(id,root_id,assistant_id,initiator_id,parent_id,tree_id,session_id,
         service_id,backend,prompt,status,created_at,updated_at,phase,project,autonomous,
-        codex_mode,assistant_interaction)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'queued',?11,?11,?12,?13,?14,?15,?16)",
+        codex_mode,assistant_interaction,environment_id)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'queued',?11,?11,?12,?13,?14,?15,?16,?17)",
         params![
             tid,
             owner.root_id,
@@ -116,7 +136,8 @@ pub(crate) fn enqueue(
             parent.map_or(grant.is_some(), |task| task.project),
             autonomous,
             mode,
-            interaction
+            interaction,
+            environment
         ],
     )?;
     if let Some(grant) = grant {
@@ -222,6 +243,7 @@ pub(crate) fn project_grant(db: &Connection, lease: &Lease) -> Result<Option<Str
 
 #[derive(Default)]
 struct Submission<'a> {
+    environment: Option<&'a str>,
     expected: Option<&'a str>,
     allow_queue: bool,
     recursive: Option<bool>,
@@ -336,6 +358,7 @@ impl Store {
                 recursive,
                 options,
                 codex: None,
+                environment: None,
             },
         )
     }
@@ -353,6 +376,32 @@ impl Store {
         options: ReviewOptions<'_>,
         codex_mode: CodexMode,
         assistant_interaction: bool,
+    ) -> Result<Task> {
+        self.submit_in_environment(
+            assistant_id,
+            session_id,
+            prompt,
+            service_id,
+            recursive,
+            options,
+            codex_mode,
+            assistant_interaction,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_in_environment(
+        &self,
+        assistant_id: &str,
+        session_id: Option<&str>,
+        prompt: &str,
+        service_id: &str,
+        recursive: Option<bool>,
+        options: ReviewOptions<'_>,
+        codex_mode: CodexMode,
+        assistant_interaction: bool,
+        environment: Option<&str>,
     ) -> Result<Task> {
         require(
             codex_mode != CodexMode::Legacy,
@@ -372,6 +421,7 @@ impl Store {
                 recursive,
                 options,
                 codex: Some((codex_mode, assistant_interaction)),
+                environment,
             },
         )
     }
@@ -384,6 +434,7 @@ impl Store {
         options: Submission<'_>,
     ) -> Result<Task> {
         let Submission {
+            environment,
             expected,
             allow_queue,
             recursive,
@@ -401,6 +452,8 @@ impl Store {
         }
         self.write(|db| {
             let owner = assistant(db, assistant_id)?;
+            require(environments::binding(db,assistant_id)?.as_deref()==environment,
+                "助手执行环境已变更，请刷新并重新确认。")?;
             let sid = owner
                 .service_id
                 .as_deref()
@@ -412,11 +465,11 @@ impl Store {
             let (session, recursive) = if let Some(session) = session_id {
                 let allowed: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sessions
-                    WHERE id=?1 AND assistant_id=?2 AND service_id=?3)",
-                    [session, assistant_id, sid],
+                    WHERE id=?1 AND assistant_id=?2 AND service_id=?3 AND environment_id IS ?4)",
+                    (session, assistant_id, sid, environment),
                     |r| r.get(0),
                 )?;
-                require(allowed, "会话与当前助手或服务不一致，请新建会话")?;
+                require(allowed, "会话与当前助手、服务或环境不一致，请新建会话")?;
                 if !allow_queue {
                     let busy: bool = db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM unfinished WHERE session_id=?1)",
@@ -432,7 +485,7 @@ impl Store {
                 require(recursive.is_none_or(|mode| mode == inherited), "更换委派模式请新建会话")?;
                 (session.to_owned(), inherited)
             } else {
-                (new_session(db, assistant_id, sid)?, recursive.unwrap_or(false))
+                (new_session(db, assistant_id, sid,environment)?, recursive.unwrap_or(false))
             };
             let phase = if recursive {
                 let config = db::service(db, sid)?.service;

@@ -14,6 +14,13 @@ fn terminal_available() -> bool {
 }
 
 pub fn local_confirmation(request: &Value) -> Option<&'static str> {
+    // A VM opening is a separate typed request. Both parsers require a
+    // valid environment ID, and execution checks the current binding again.
+    if request["environmentId"].is_string()
+        && matches!(request["op"].as_str(), Some("submit" | "terminal_open"))
+    {
+        return None;
+    }
     match request["op"].as_str()? {
         "submit" if request["codexMode"] == "full_access" => Some(FULL_ACCESS_WARNING),
         "terminal_open" if request["codexMode"] == "full_access" => Some(

@@ -19,6 +19,13 @@ const fixture = join(debug, 'examples', 'web_fixture' + ext)
 
 function start(root: string, bin: string, ...args: string[]) {
   const env: NodeJS.ProcessEnv = { ...process.env, XDG_DATA_HOME: root, TMPDIR: root }
+  if (bin === fixture && process.env.PONDS_VM_E2E === '1') {
+    // The offline fixture does not contact a provider. Verify that nonempty
+    // host-only values are actually absent in the guest's interactive shell.
+    env.OPENAI_API_KEY = 'vm-host-canary-only'
+    env.PONDS_TOKEN = 'vm-host-canary-only'
+    env.SSH_AUTH_SOCK = join(root, 'no-agent.sock')
+  }
   for (const key of ['DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']) delete env[key]
   const child = spawn(bin, args, { env, windowsHide: true })
   const stderr = createInterface({ input: child.stderr })
@@ -55,6 +62,21 @@ function start(root: string, bin: string, ...args: string[]) {
       expect(await closed).toBe(0)
     },
     async cleanup() {
+      if (bin === fixture && env.PONDS_VM_E2E === '1' && child.exitCode === null && child.signalCode === null) {
+        // An assertion can fail while both machines are active. Let their
+        // supervisor shut down and reap its children before removing the profile.
+        const timeout = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+        }, 30_000)
+        try {
+          child.stdin.once('error', () => {}) // May already be exiting.
+          child.stdin.end('quit\n')
+          await closed
+        } finally {
+          clearTimeout(timeout)
+        }
+        return
+      }
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       await closed
     },
@@ -120,10 +142,19 @@ async function login(page: Page, url: URL) {
   expect(!!token).toBe(true)
   expect(page.url()).toBe(url.origin + '/')
   expect(await page.evaluate(() => '__TAURI_INTERNALS__' in window)).toBe(false)
-  return (data: object, headers: Record<string, string> = {}) =>
-    page.request.post(url.origin + '/api/v1/commands', {
-      data, headers: { Origin: url.origin, Authorization: 'Bearer ' + token, ...headers },
-    })
+  return async (data: object, headers: Record<string, string> = {}) => {
+    const op = 'op' in data && typeof data.op === 'string' && /^[a-z_]+$/.test(data.op) ? data.op : 'unknown'
+    const project = op === 'import_environment_project' || op === 'export_environment_project'
+    try {
+      return await page.request.post(url.origin + '/api/v1/commands', {
+        data, headers: { Origin: url.origin, Authorization: 'Bearer ' + token, ...headers },
+        ...(project && { timeout: 60_000 }),
+      })
+    } catch {
+      // Playwright's default exception includes the Authorization header.
+      throw Error('本机测试请求未收到响应 · ' + op)
+    }
+  }
 }
 
 async function create(page: Page) {
@@ -489,7 +520,7 @@ if (process.platform === 'linux' && previous) {
     await server.stop()
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6)
       expect(db.prepare(lookup).get()?.credential_ref).toBe(reference)
       expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
     } finally {
@@ -552,5 +583,113 @@ if (legacy) {
     await replacement.stop()
     await worker.stop()
     expect(check()).toBe(syntheticRef)
+  })
+}
+
+if (process.env.PONDS_VM_E2E === '1') {
+  test('QEMU 专属环境 · 真实双机、原版 Codex、审批恢复、隔离和持久化', async ({ page, services: { root, run, profile } }) => {
+    test.setTimeout(20 * 60_000)
+    const { exerciseGuests } = await import('./pond-environments')
+    const data = join(profile, 'local-v1')
+    const offline = run(fixture, profile)
+    const server = run(web, '--data-dir', data)
+    const command = await login(page, await server.link())
+    await exerciseGuests(page, command, clickCommand, root, data, async fresh => login(fresh, await server.link(true)))
+    await offline.stop()
+    await server.stop()
+  })
+}
+
+if (process.arch === 'x64' && (windows || process.platform === 'linux')) {
+  test('停止的专属环境跨后台重启保留绑定，拒绝本机任务、越权转移和未确认的删除', async ({ page, services: { run, profile } }) => {
+    const { bindGuest, deleteGuest } = await import('./pond-environments')
+    const data = join(profile, 'local-v1')
+    const offline = run(fixture, profile)
+    const server = run(web, '--data-dir', data)
+    const command = await login(page, await server.link())
+    const { id, assistantId } = await bindGuest(page, clickCommand, '独立潭')
+    const first = (await (await command(snapshot)).json()).snapshot
+    const env = { environmentId: id }
+    const config = { op: 'configure_environment', ...env, cpus: 2, memoryMib: 2048, accelerator: 'tcg', confirmed: true }
+    const submit = { op: 'submit', assistantId, authorized: true, serviceId: first.assistants[0].serviceId,
+      prompt: '拒绝宿主回退', sessionId: null, codexMode: 'manual', assistantInteraction: true }
+    for (const body of [
+      submit, { ...submit, ...env }, { ...submit, environmentId: null },
+      { op: 'export_environment', ...env, authorized: true, path: '../thousandponds.sqlite3' },
+      { op: 'import_environment', ...env, authorized: true, path: 'file.txt', content: 'never' },
+      { op: 'start_environment', ...env, executable: 'untrusted' },
+      config, { ...config, trustedTest: true, confirmed: false }, { ...config, trustedTest: true, diskGib: 4 },
+      { op: 'add_memory', assistantId, body: '过期的本机请求' },
+      { op: 'add_memory', assistantId, environmentId: assistantId, body: '不匹配的环境请求' },
+      { op: 'terminal_open', ...env, backend: 'shell', mode: 'login', source: 'local', authorized: true, projectId: id,
+        assistantId, cols: 80, rows: 24 },
+      { op: 'delete_environment', ...env, confirmId: id.slice(1) },
+      { op: 'delete_assistant', id: assistantId },
+    ]) expect((await (await command(body)).json()).ok).toBe(false)
+    expect((await command({ op: 'start_environment', ...env }, { Origin: 'https://example.invalid' })).status()).toBe(403)
+    expect((await command({ op: 'start_environment', ...env }, { Authorization: 'Bearer invalid' })).status()).toBe(401)
+    await button(page, '编辑环境配置').click()
+    const dialog = page.getByRole('dialog')
+    await expect(combo(dialog, '镜像模板')).toBeDisabled()
+    await expect(dialog.getByLabel('磁盘 GiB')).toBeDisabled()
+    await expect(dialog.getByLabel('虚拟 CPU')).toHaveValue('1')
+    const save = button(page, '保存环境配置')
+    const trust = dialog.getByRole('checkbox', { name: /仅做可信测试/ })
+    const authorize = dialog.getByRole('checkbox', { name: /同意按上述配置/ })
+    await authorize.check()
+    await expect(save).toBeDisabled()
+    await trust.check()
+    await expect(save).toBeEnabled()
+    await dialog.getByLabel('虚拟 CPU').fill('2')
+    await dialog.getByLabel('内存 MiB').fill('2048')
+    await expect(authorize).not.toBeChecked()
+    await expect(trust).not.toBeChecked()
+    await choose(combo(dialog, '虚拟化后端'), /硬件加速/)
+    await expect(trust).toHaveCount(0)
+    await authorize.check()
+    await clickCommand(save, 'configure_environment')
+    const info = page.getByRole('region', { name: '环境状态' })
+    await expect(info).toContainText('2 vCPU')
+    await expect(info).toContainText('2048 MiB')
+    await expect(info).toContainText(windows ? 'WHPX' : 'KVM')
+    await button(page, '关闭').click()
+    await page.getByLabel('任务文本').fill('即使有配置也不在宿主机运行')
+    await expect(button(page, '发送')).toBeDisabled()
+    await expect(button(page, '选择项目')).toBeDisabled()
+    await button(page, '交互式 CLI · 专属环境').click()
+    await expect(page.getByRole('dialog')).toContainText('专属环境已停止')
+    await button(page, '关闭').click()
+    await button(page, '新增记忆').click()
+    await expect(dialog).toContainText(id)
+    await dialog.getByLabel('记忆内容').fill('仅在此环境保留')
+    await clickCommand(button(page, '确认保留'), 'add_memory')
+    const memory = page.locator('.memory-list article').filter({ hasText: '仅在此环境保留' })
+    await expect(memory).toContainText('专属环境 · ' + id.slice(-8))
+    await button(page, '独立潭').click()
+    await expect(page.locator('#assistant-details')).toContainText('1 条保留')
+    await offline.stop()
+    const worker = run(executor, '--data-dir', data)
+    await expect.poll(async () => (await command(snapshot)).status()).toBe(200)
+    await page.reload()
+    await button(page, '管理专属环境').click()
+    await expect(info).toContainText(id)
+    await expect(info).toContainText('2048 MiB')
+    await expect(info).toContainText(windows ? 'WHPX' : 'KVM')
+    await page.setViewportSize({ width: 360, height: 670 })
+    await expect(page.getByRole('dialog')).toBeVisible()
+    expect(await page.getByRole('dialog').evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)
+    await deleteGuest(page, id, clickCommand)
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await expect(page.locator('#assistant-details')).toContainText('0 条保留')
+    await button(page, '管理记忆').click()
+    await expect(memory).toContainText('当前环境不使用')
+    const after = (await (await command(snapshot)).json()).snapshot
+    expect(after.environments).toEqual([])
+    expect(after.tasks).toEqual([])
+    expect(after.trustedProjects).toEqual([])
+    expect(after.assistants).toEqual(first.assistants)
+    expect(after.memories).toMatchObject([{ assistantId, environmentId: id, body: '仅在此环境保留' }])
+    await worker.stop()
+    await server.stop()
   })
 }

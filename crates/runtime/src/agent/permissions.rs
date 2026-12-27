@@ -28,6 +28,9 @@ impl Permissions {
                 return Err(incompatible());
             }
             for path in &paths {
+                if task.environment_id.is_some() {
+                    continue;
+                }
                 crate::project::check_cwd(path).map_err(TurnError::Failed)?;
             }
             paths

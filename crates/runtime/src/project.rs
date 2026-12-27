@@ -92,6 +92,7 @@ pub(crate) fn numbered(name: &str) -> Option<(usize, &str)> {
 }
 
 struct Grant {
+    environment: Option<String>,
     tree: String,
     roots: Roots,
     // Frozen at submission. Expiry/revocation of a narrower preapproval
@@ -112,6 +113,7 @@ struct Registry {
 
 #[derive(Default)]
 pub(crate) struct Projects {
+    pub(crate) environments: crate::environment::Manager,
     registry: Mutex<Registry>,
     pub(crate) inbox: crate::review::Inbox,
     // Includes cancellation so a pending commit cannot start after Cancel returns.
@@ -147,6 +149,7 @@ impl Projects {
         registry.grants.insert(
             nonce,
             Grant {
+                environment: None,
                 tree: task.id.clone(),
                 roots,
                 direct_writes: policy.is_none()
@@ -157,6 +160,31 @@ impl Projects {
                 // The submission is committed. Fail closed to individual review
                 // if we cannot audit this optional additional authorization.
                 policy: policy.filter(|p| store.record_preapproval(&task.id, &p.summary()).is_ok()),
+                calls: HashMap::new(),
+            },
+        );
+        Ok(task.id)
+    }
+
+    pub fn submit_guest(
+        &self,
+        environment: String,
+        submit: impl FnOnce(&str) -> thousandponds_core::Result<Task>,
+    ) -> std::result::Result<String, String> {
+        let mut registry = self.registry.lock().map_err(|_| EXPIRED)?;
+        let nonce = Uuid::new_v4().to_string();
+        let task = submit(&nonce).map_err(|e| e.to_string())?;
+        registry.grants.insert(
+            nonce,
+            Grant {
+                tree: task.id.clone(),
+                environment: Some(environment),
+                roots: Roots::default(),
+                direct_writes: matches!(
+                    task.codex_mode,
+                    CodexMode::AutoReview | CodexMode::FullAccess
+                ),
+                policy: None,
                 calls: HashMap::new(),
             },
         );
@@ -190,7 +218,9 @@ impl Projects {
             .map_err(|_| invalid())?
             .grants
             .get(&nonce)
-            .filter(|grant| grant.tree == lease.tree_id())
+            .filter(|grant| {
+                grant.tree == lease.tree_id() && grant.environment == lease.task.environment_id
+            })
             .ok_or_else(invalid)?
             .roots
             .clone();
@@ -199,7 +229,11 @@ impl Projects {
     }
 
     pub fn paths(&self, store: &Store, lease: &Lease) -> Result<Vec<PathBuf>> {
-        Ok(self.roots(store, lease)?.paths())
+        let roots = self.roots(store, lease)?;
+        if lease.task.environment_id.is_some() {
+            return Ok(vec![PathBuf::from("/workspace")]);
+        }
+        Ok(roots.paths())
     }
 
     pub fn check_call(&self, lease: &Lease, id: &str, round: usize, reserve: bool) -> Result<()> {
@@ -224,6 +258,9 @@ impl Projects {
     }
 
     pub fn check(&self, store: &Store, lease: &Lease) -> Result<()> {
+        if let Some(id) = &lease.task.environment_id {
+            self.environments.guest(id).map_err(TurnError::Failed)?;
+        }
         if lease.task.project {
             self.roots(store, lease)?;
         }
@@ -267,6 +304,11 @@ impl Job<'_> {
         let invalid = || TurnError::Failed(INVALID.into());
         let fields = args.as_object().ok_or_else(invalid)?;
         let field = |key: &str| fields.get(key).and_then(Value::as_str).ok_or_else(invalid);
+        if let Some(env) = &self.lease.task.environment_id
+            && name != "project_request"
+        {
+            return self.guest_tool(env, id, name, args);
+        }
         if name == "project_run" && fields.len() == 1 {
             let requested = field("command")?;
             let (root, command) = roots.target(requested)?;
@@ -356,6 +398,132 @@ impl Job<'_> {
                 .map_err(TurnError::Failed)?;
                 self.record_project(&summary)?;
                 Ok(summary)
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+impl Job<'_> {
+    fn guest_tool(&self, env: &str, id: &str, name: &str, args: &Value) -> Result<String> {
+        let invalid = || TurnError::Failed(INVALID.into());
+        let guest = self
+            .projects
+            .environments
+            .guest(env)
+            .map_err(TurnError::Failed)?;
+        let request = |body| guest.call(body).map_err(TurnError::Failed);
+        let label = format!("Linux · {env} · /workspace");
+        let text = |value: Value| -> Result<String> {
+            let output = value
+                .as_str()
+                .filter(|s| s.len() <= 65536)
+                .ok_or_else(invalid)?;
+            files::text_ok(output).map_err(TurnError::Failed)?;
+            self.protect(output)?;
+            Ok(output.to_owned())
+        };
+        if name == "project_run" {
+            let command = args["command"].as_str().ok_or_else(invalid)?;
+            let fixed = match command {
+                "pwd" => "/bin/pwd".to_owned(),
+                _ => sandbox::command(command)?.join(" "),
+            };
+            let permit=self.confirm_operation(id,Operation::Command(command),json!({
+                "taskId":self.lease.task.id,"path":label,"action":fixed,"detail":format!("仅在专属 Linux 环境的 /workspace 执行 {fixed}。"),
+                "risk":"程序可能执行项目脚本并修改环境内数据。无宿主挂载、外网或端口转发。"
+            }))?;
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            use std::time::{Duration, Instant};
+            let (session, _) = {
+                let _lock = self.projects.edits.lock().map_err(|_| invalid())?;
+                permit.check(self)?;
+                self.record_project(&format!("环境 {env} 执行 {fixed}"))?;
+                guest
+                    .open(json!({"kind":"run","command":fixed}))
+                    .map_err(TurnError::Failed)?
+            };
+            let run = || {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let mut bytes = Vec::new();
+                while Instant::now() < deadline {
+                    permit.check(self)?;
+                    let frame = session
+                        .call(json!({"op":"poll"}))
+                        .map_err(TurnError::Failed)?;
+                    let chunk = STANDARD
+                        .decode(frame["data"].as_str().ok_or_else(invalid)?)
+                        .map_err(|_| invalid())?;
+                    if bytes.len() + chunk.len() > 65536 {
+                        return Err(TurnError::Failed("命令输出超过 64 KiB。".into()));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                    if frame["exited"] == true {
+                        let code = frame["code"].as_i64().ok_or_else(invalid)?;
+                        let result = format!("exit={code}\n{}", String::from_utf8_lossy(&bytes));
+                        self.protect(&result)?;
+                        self.record_project(&format!("环境 {env} 命令退出码 {code}"))?;
+                        return Ok(result);
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                Err(TurnError::Failed("环境命令超过 20 秒，已请求停止。".into()))
+            };
+            let result = run();
+            session.close().map_err(TurnError::Interrupted)?;
+            return result;
+        }
+        let path = args["path"].as_str().ok_or_else(invalid)?;
+        self.protect(path)?;
+        if !(name == "project_list" && path == ".") {
+            crate::environment::check_path(path).map_err(TurnError::Failed)?;
+            if !path.split('/').all(files::allowed) {
+                return Err(TurnError::Failed(
+                    "请检查项目文件名，不能访问隐藏项或疑似凭据路径。".into(),
+                ));
+            }
+        }
+        match name {
+            "project_read" | "project_list" => {
+                let op = if name == "project_read" {
+                    "read"
+                } else {
+                    "list"
+                };
+                let mut data = text(request(json!({"op":op,"path":path}))?)?;
+                if op == "list" {
+                    data = data
+                        .lines()
+                        .filter(|s| files::allowed(s.trim_end_matches('/')))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+                self.record_project(&format!("环境 {env} 读取 {path} · {} 字节", data.len()))?;
+                Ok(data)
+            }
+            "project_write" => {
+                let content = args["content"].as_str().ok_or_else(invalid)?;
+                files::text_ok(content).map_err(TurnError::Failed)?;
+                self.protect(content)?;
+                let before = request(json!({"op":"read","path":path}))?;
+                if !before.is_null() && text(before.clone())? == content {
+                    return Ok("内容相同，未重复写入".into());
+                }
+                let detail = format!("写入 {path} · {} 字节", content.len());
+                let permit = self.confirm_operation(
+                    id,
+                    Operation::Write(path),
+                    json!({
+                        "taskId":self.lease.task.id,"path":label,"action":format!("写入 {path}"),
+                        "detail":detail,"before":before,"after":content,
+                        "risk":"在此环境的持久工作区内创建或替换文件，取消任务不会回滚变更。"
+                    }),
+                )?;
+                let _guard = self.projects.edits.lock().map_err(|_| invalid())?;
+                permit.check(self)?;
+                request(json!({"op":"put","path":path,"before":before,"content":content}))?;
+                self.record_project(&format!("环境 {env} {detail}"))?;
+                Ok(detail)
             }
             _ => Err(invalid()),
         }

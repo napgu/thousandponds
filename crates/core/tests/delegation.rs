@@ -544,3 +544,64 @@ fn codex_options_are_fixed_for_the_tree_and_expire_with_the_project() {
     assert_eq!(json!(next.task)["assistantInteraction"], false);
     assert!(reopened.project_grant(&next).unwrap().is_none());
 }
+
+#[test]
+fn dedicated_environment_is_explicit_and_frozen_for_the_entire_tree() {
+    let (dir, db, root, sid) = setup(true);
+    let local = db.submit_queued(&root, None, "旧会话", &sid).unwrap();
+    let machine = Environment {
+        id: Uuid::new_v4().to_string(),
+        assistant_id: root.clone(),
+        template: "debian13".into(),
+        accelerator: "kvm".into(),
+        cpus: 2,
+        memory_mib: 2048,
+        disk_gib: 2,
+    };
+    assert!(db.bind_environment(&machine).is_err());
+    db.cancel(&local.id).unwrap();
+    db.bind_environment(&machine).unwrap();
+    let send = |session: Option<&str>| {
+        db.submit_in_environment(
+            &root,
+            session,
+            "检查",
+            &sid,
+            Some(true),
+            ReviewOptions::default(),
+            CodexMode::Manual,
+            false,
+            Some(&machine.id),
+        )
+    };
+    assert!(send(local.session_id.as_deref()).is_err());
+    assert!(db.submit_queued(&root, None, "过期网页", &sid).is_err());
+    assert!(
+        db.submit_cli(&root, Backend::Codex, "不得在本机运行")
+            .is_err()
+    );
+    let top = send(None).unwrap();
+    db.decide(&take(&db), split(&["A", "B"])).unwrap();
+    assert!(db.unbind_environment(&machine.id, &root).is_err());
+    let db = Store::open(dir.path().join("store.db")).unwrap();
+    let view = db.snapshot().unwrap();
+    assert_eq!(view.tasks.len(), 4);
+    assert!(
+        view.tasks[1..]
+            .iter()
+            .all(|task| task.environment_id.as_ref() == Some(&machine.id))
+    );
+    assert!(
+        view.sessions[1..]
+            .iter()
+            .all(|s| s.environment_id.as_ref() == Some(&machine.id))
+    );
+    db.cancel(&top.id).unwrap();
+    db.unbind_environment(&machine.id, &root).unwrap();
+    assert!(
+        db.submit_queued(&root, top.session_id.as_deref(), "不得切换到本机", &sid)
+            .is_err()
+    );
+    db.submit_queued(&root, local.session_id.as_deref(), "恢复本机会话", &sid)
+        .unwrap();
+}

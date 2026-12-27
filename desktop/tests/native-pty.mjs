@@ -65,6 +65,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const page = installed?.page ?? await browser.newPage({ viewport: { width: 1460, height: 980 }, locale: 'zh-CN' })
     await exerciseTerminal(page, request, installed)
+    if (installed && request.prepareVm) {
+      const { exerciseInstalledEnvironment } = await import('./installed-environment.mjs')
+      await exerciseInstalledEnvironment(page, { prepare: true, version: request.version })
+    }
   } finally {
     if (installed) await installed.close()
     await browser.close()

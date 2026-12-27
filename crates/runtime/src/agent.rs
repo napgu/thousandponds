@@ -22,6 +22,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+pub(crate) mod guest;
 mod native;
 mod permissions;
 mod relay;
@@ -33,10 +34,16 @@ mod tests;
 // and owner IPC while the async RPC loop is waiting. A PID alone can be reused.
 // The offline test fixture never attaches a child.
 #[derive(Clone, Default)]
-pub(crate) struct ServerProcess(Arc<Mutex<Option<tokio::process::Child>>>);
+pub(crate) struct ServerProcess(
+    Arc<Mutex<Option<tokio::process::Child>>>,
+    Arc<std::sync::OnceLock<guest::Monitor>>,
+);
 
 impl ServerProcess {
     pub(crate) fn running(&self) -> bool {
+        if let Some(m) = self.1.get() {
+            return m.running();
+        }
         self.0.lock().is_ok_and(|mut slot| {
             slot.as_mut()
                 .is_none_or(|child| matches!(child.try_wait(), Ok(None)))
@@ -285,7 +292,8 @@ async fn translated(
         .env("HTTPS_PROXY", &origin)
         .env("NO_PROXY", "127.0.0.1");
     let relay = relay::Relay {
-        listener,
+        listener: Some(listener),
+        guest: None,
         host,
         token,
         tx,
@@ -293,12 +301,12 @@ async fn translated(
     launch(cmd, job, &format!("{origin}/v1"), Some(relay)).await
 }
 
-async fn launch(
-    mut cmd: std::process::Command,
+fn configure_server(
+    cmd: &mut std::process::Command,
     job: &Job<'_>,
     base_url: &str,
-    relay: Option<relay::Relay>,
-) -> Result<Option<String>> {
+    native_input: bool,
+) {
     let model = &job.bound.service.model;
     cmd.args(["--no-daemon", "app-server", "--stdio", "--strict-config"])
         .stdin(Stdio::piped())
@@ -338,7 +346,7 @@ async fn launch(
     }
     // The process itself always starts read-only. Only the lease-specific
     // ephemeral thread can be given the selected permissions.
-    if job.lease.task.codex_mode != CodexMode::Legacy && relay.is_none() {
+    if job.lease.task.codex_mode != CodexMode::Legacy && native_input {
         cmd.args([
             "--enable",
             "default_mode_request_user_input",
@@ -349,10 +357,12 @@ async fn launch(
         cmd.args(["-c", "tools.experimental_request_user_input.enabled=false"]);
     }
     #[cfg(windows)]
-    if matches!(
-        job.lease.task.codex_mode,
-        CodexMode::AutoReview | CodexMode::Manual
-    ) {
+    if job.lease.task.environment_id.is_none()
+        && matches!(
+            job.lease.task.codex_mode,
+            CodexMode::AutoReview | CodexMode::Manual
+        )
+    {
         cmd.args(["-c", r#"windows.sandbox="mxc""#]);
     }
     for feature in [
@@ -390,6 +400,15 @@ async fn launch(
     ] {
         cmd.args(["--disable", feature]);
     }
+}
+
+async fn launch(
+    mut cmd: std::process::Command,
+    job: &Job<'_>,
+    base_url: &str,
+    relay: Option<relay::Relay>,
+) -> Result<Option<String>> {
+    configure_server(&mut cmd, job, base_url, relay.is_none());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -473,9 +492,21 @@ async fn drive_translated(
     rpc: &mut rpc::Session,
     relay: &relay::Relay,
 ) -> Result<Option<String>> {
-    timeout(Duration::from_secs(20), rpc.begin(job, None))
-        .await
-        .map_err(|_| stopped())??;
+    // The translated provider validates history when it posts. Check the
+    // prompt earlier as the app-server sees it before that first request.
+    if job.lease.task.prompt.contains(job.key.expose()) {
+        return Err(invalid());
+    }
+    timeout(
+        Duration::from_secs(if job.lease.task.environment_id.is_some() {
+            100
+        } else {
+            20
+        }),
+        rpc.begin(job, None),
+    )
+    .await
+    .map_err(|_| stopped())??;
     let mut prior = None;
     let mut next = None;
     for _ in 0..=MAX_ROUNDS {
@@ -545,6 +576,9 @@ async fn drive_translated(
                     .filter(|v| v["call_id"] == call_id)
                     .ok_or_else(stopped)?;
                 let text = last["output"].as_str().ok_or_else(stopped)?;
+                if text.contains(job.key.expose()) {
+                    return Err(invalid());
+                }
                 rpc.respond(&call_id, text).await?;
                 prior = Some(call_id);
             }

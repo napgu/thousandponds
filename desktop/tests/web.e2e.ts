@@ -1,10 +1,11 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
-  chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync,
+  rmSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { choose, combo, expectOptions } from './choices'
@@ -529,12 +530,20 @@ if (process.platform === 'linux' && previous) {
   })
 }
 
-// Build this example from the exact .14 source, with its own target directory.
+// Copy the whole stopped profile. On Windows keep the executor's private ACL
+// instead of inheriting the permissions of the runner's temporary directory.
+function copyProfile(source: string, destination: string) {
+  if (!windows) return cpSync(source, destination, { recursive: true })
+  const copy = spawnSync('robocopy.exe', [source, destination, '/E', '/COPY:DATS', '/R:1', '/W:1'])
+  expect(copy.status).toBe(1) // New destination, files copied without mismatches.
+}
+
+// Build both the example and executor from the exact .14 source in one isolated target.
 // Only the model and vault are synthetic. The old program creates its own
 // original database. The new executor must reuse it without any import step.
 const legacy = process.env.PONDS_14_FIXTURE
 if (legacy) {
-  test('.14 原执行端的助手、任务、记忆与凭证引用原地升级，新偏好跨端口保留', async ({ page, services: { run, profile } }) => {
+  test('.14 备份、首次启动 v5 升 v6、跨端口保留偏好、旧版拒读新库及完整恢复', async ({ page, services: { run, profile } }) => {
     const { DatabaseSync } = await import('node:sqlite')
     const data = join(profile, 'local-v1')
     const old = run(legacy, profile)
@@ -549,28 +558,48 @@ if (legacy) {
     expect((await (await oldCommand({ op: 'add_memory', assistantId: id, body: '升级前记忆' })).json()).ok).toBe(true)
     const before = (await (await oldCommand(snapshot)).json()).snapshot
     expect(before.webPreferences).toBeUndefined()
+    await service.stop()
     await old.stop()
-    const check = () => {
-      const db = new DatabaseSync(join(data, 'thousandponds.sqlite3'), { readOnly: true })
+    const backup = join(profile, 'backup-v5')
+    const retained = join(profile, 'retained-v6')
+    const check = (directory: string, version: 5 | 6) => {
+      const db = new DatabaseSync(join(directory, 'thousandponds.sqlite3'), { readOnly: true })
       try {
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(version)
         expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+        if (version === 6) {
+          expect(db.prepare('SELECT id FROM pond_environments').all()).toEqual([])
+          for (const table of ['sessions', 'tasks', 'memories']) {
+            expect(db.prepare(`SELECT environment_id FROM ${table} WHERE environment_id IS NOT NULL`).all()).toEqual([])
+          }
+          if (directory === retained) {
+            expect(db.prepare('SELECT ctrl_to_send FROM web_preferences').get()?.ctrl_to_send).toBe(1)
+          }
+        }
         return db.prepare('SELECT credential_ref FROM providers').get()!.credential_ref
       } finally { db.close() }
     }
-    const syntheticRef = check()
+    copyProfile(data, backup)
+    const syntheticRef = check(data, 5)
     expect(typeof syntheticRef).toBe('string')
     const worker = run(executor, '--data-dir', data)
-    await expect.poll(async () => (await oldCommand(snapshot)).status()).toBe(200)
-    const after = (await (await oldCommand(snapshot)).json()).snapshot
-    for (const field of ['providers','assistants','services','sessions','tasks','events','memories']) {
-      expect(after[field]).toEqual(before[field])
-    }
+    const upgraded = run(web, '--data-dir', data)
+    const upgradedEntry = await upgraded.link()
+    const upgradedPage = await page.context().newPage()
+    const upgradedCommand = await login(upgradedPage, upgradedEntry)
+    const fields = ['providers','assistants','services','sessions','tasks','events','memories']
+    await expect.poll(async () => (await upgradedCommand(snapshot)).status()).toBe(200)
+    expect(check(data, 6)).toBe(syntheticRef)
+    const after = (await (await upgradedCommand(snapshot)).json()).snapshot
+    for (const field of fields) expect(after[field]).toEqual(before[field])
     expect(JSON.stringify(after)).not.toContain(String(syntheticRef))
-    expect((await (await oldCommand({ op: 'set_web_preferences', ctrlToSend: true, defaultDelegation: false })).json()).ok).toBe(true)
+    expect((await (await upgradedCommand({ op: 'set_web_preferences', ctrlToSend: true, defaultDelegation: false })).json()).ok).toBe(true)
     const replacement = run(web, '--data-dir', data)
     const next = await replacement.link()
-    expect(next.port).not.toBe(entry.port)
-    await service.stop()
+    expect(next.port).not.toBe(upgradedEntry.port)
+    await upgradedPage.close()
+    await upgraded.stop()
     const fresh = await page.context().newPage()
     const command = await login(fresh, next)
     await button(fresh, '网页助手').click()
@@ -582,7 +611,30 @@ if (legacy) {
     await fresh.close()
     await replacement.stop()
     await worker.stop()
-    expect(check()).toBe(syntheticRef)
+
+    // Keep the new data intact. Only a throwaway copy goes to the old reader.
+    renameSync(data, retained)
+    const probe = join(profile, 'probe-v6')
+    copyProfile(retained, probe)
+    const reader = join(dirname(legacy), '..', 'thousandponds-executor' + ext)
+    const refusal = spawnSync(reader, ['--data-dir', probe], { input: 'quit\n', encoding: 'utf8', timeout: 15_000 })
+    expect(refusal.status).toBe(1)
+    expect(refusal.stderr).toContain('本地数据版本不兼容，请更新应用')
+
+    copyProfile(backup, data)
+    const restored = run(reader, '--data-dir', data)
+    const restoredWeb = run(web, '--data-dir', data)
+    const restoredPage = await page.context().newPage()
+    const restoredCommand = await login(restoredPage, await restoredWeb.link())
+    await expect.poll(async () => (await restoredCommand(snapshot)).status()).toBe(200)
+    const rollback = (await (await restoredCommand(snapshot)).json()).snapshot
+    for (const field of fields) expect(rollback[field]).toEqual(before[field])
+    expect(rollback.webPreferences).toBeUndefined()
+    await restoredPage.close()
+    await restoredWeb.stop()
+    await restored.stop()
+    expect(check(data, 5)).toBe(syntheticRef)
+    expect(check(retained, 6)).toBe(syntheticRef)
   })
 }
 

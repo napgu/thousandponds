@@ -1,6 +1,9 @@
 //! Local v1 entry points. Only the executor constructs a Desktop or owns files.
 mod executor;
-pub use executor::{NoLogin, run_executor};
+pub mod native;
+pub mod policy;
+pub mod web;
+pub use executor::{ConsoleOffer, NoLogin, run_executor};
 
 use std::{
     io::{self, BufRead},

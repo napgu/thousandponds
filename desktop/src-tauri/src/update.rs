@@ -11,7 +11,7 @@ use super::{
     update_manifest as manifest, update_platform as platform, update_transport as transport,
 };
 
-const RELEASES: &str = "https://github.com/wsw12321/thousandponds/releases";
+const RELEASES: &str = "https://github.com/napgu/thousandponds/releases";
 const BUSY: &str = "已有更新操作正在进行，请稍候。";
 const INVALID: &str = "更新选择已失效，请重新检查并确认要安装的版本。";
 const UNAVAILABLE: &str = "当前安装暂不支持在线更新，请打开发布页。";
@@ -498,6 +498,14 @@ mod tests {
             #[cfg(target_os = "linux")]
             image: None,
         }
+    }
+
+    #[test]
+    fn manual_release_page_matches_the_update_origin() {
+        assert_eq!(
+            format!("{RELEASES}/download"),
+            crate::update_manifest::DOWNLOAD
+        );
     }
 
     #[test]

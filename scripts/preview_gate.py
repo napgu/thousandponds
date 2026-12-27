@@ -6,7 +6,7 @@ import os
 import re
 import sys
 
-REPOSITORY = "wsw12321/thousandponds"
+REPOSITORY = "napgu/thousandponds"
 REPOSITORY_ID = 1500988729
 ENVIRONMENT = "release-preview"
 CARRIER = "/releases/tags/update-preview"

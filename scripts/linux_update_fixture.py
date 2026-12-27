@@ -22,12 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
 TAURI = DESKTOP / "node_modules/@tauri-apps/cli/tauri.js"
 OLD = "0.1.0"
-NEW = "0.1.1-preview.1"
+NEW = "0.1.1-preview.15"
 ADDRESS = ("127.0.0.1", 38443)
-PREFIX = "/wsw12321/thousandponds/releases/download"
+PREFIX = "/napgu/thousandponds/releases/download"
 MANIFEST = "linux-x86_64.json"
 ASSET = f"ThousandPonds_{NEW}_amd64.AppImage"
-MODES = ("missing", "bad-signature", "altered", "valid")
+MODES = ("missing", "tampered", "bad-signature", "altered", "valid")
 
 
 def generate(work: Path) -> dict:
@@ -105,6 +105,11 @@ def wrong_signature(release, work, preview, public):
     # Re-sign the outer document so that only package verification fails.
     envelope = json.loads((preview / MANIFEST).read_bytes())
     raw = json.loads(release.decode(envelope["manifest"]))
+    # Keep a valid preview signature but change the text it authenticates.
+    tampered = {**raw, "notes": raw["notes"] + "Changed after signing"}
+    (preview / "tampered.json").write_bytes(release.encode({
+        **envelope, "manifest": release.b64(release.encode(tampered)),
+    }))
     asset = raw["platforms"]["linux-x86_64-appimage"]
     lines = release.decode(asset["signature"]).decode("ascii").splitlines()
     signature = bytearray(release.decode(lines[1]))
@@ -140,6 +145,7 @@ def prepare(work: Path, old: Path | None = None, new: Path | None = None) -> Pat
     spec.loader.exec_module(release)
     preview = work / "preview"
     with patch.dict(os.environ, sign_env, clear=True):
+        release.check_appimage(old, OLD, release.configured_keys(), local_fixture=True)
         notes = release.read_notes(NEW, "preview")
         try:
             release.prepare(new, preview, NEW, "preview", notes)
@@ -178,14 +184,16 @@ def set_mode(work: Path, mode: str):
     temp.replace(work / "mode")
 
 
-def server(work: Path):
+def server(work: Path, record=None):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             mode = (work / "mode").read_text(encoding="ascii").strip()
+            if record is not None:
+                record(mode, self.path)
             name = MANIFEST
             if self.path == f"{PREFIX}/update-preview/{MANIFEST}" and mode != "missing":
-                if mode == "bad-signature":
-                    name = "bad-signature.json"
+                if mode in ("tampered", "bad-signature"):
+                    name = f"{mode}.json"
             elif self.path == f"{PREFIX}/v{NEW}/{ASSET}" and mode != "missing":
                 name = ASSET
             elif self.path != f"{PREFIX}/update-stable/{MANIFEST}":

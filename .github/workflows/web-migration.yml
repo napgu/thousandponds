@@ -1,0 +1,195 @@
+name: Web entry and local-v1 migration
+on:
+  pull_request:
+    paths:
+      - .github/workflows/web-migration.yml
+      - scripts/test_native_pty.py
+      - scripts/test_linux_launcher.py
+      - scripts/test_windows_launcher.py
+      - scripts/test_linux_update.py
+      - scripts/linux_update_fixture.py
+      - scripts/prepare_release.py
+      - scripts/prepare_appimage.py
+      - release-notes/0.1.1-preview.15.md
+      - scripts/windows_update*
+      - Cargo.*
+      - crates/**
+      - desktop/**
+      - scripts/package_local.py
+      - scripts/test_appimage_ime.sh
+      - scripts/windows_smoke.ps1
+      - scripts/windows_standard_smoke.ps1
+      - scripts/windows_picker.ps1
+      - scripts/windows_api_confirmation.ps1
+permissions:
+  contents: read
+concurrency:
+  group: web-migration-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: a647cf310a98737674612215fb6eff0206a48b4d
+          path: target/preview14
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Build the .14 offline profile writer in isolation
+        working-directory: target/preview14
+        run: cargo build --locked -p thousandponds-local --example web_fixture
+      - name: Build the new local package
+        run: python -IB scripts/package_local.py
+      - run: cargo build --locked -p thousandponds-local --example web_fixture
+      - name: Use Chrome to verify both packaged executables and migrate a disposable profile
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          $ext = if ($IsWindows) { '.exe' } else { '' }
+          $env:CHROMIUM_PATH = if ($IsWindows) {
+            Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          } else { (Get-Command google-chrome).Source }
+          $env:PONDS_14_FIXTURE = (Resolve-Path "../target/preview14/target/debug/examples/web_fixture$ext").Path
+          $env:PONDS_WEB_BIN = (Resolve-Path "../target/local/thousandponds-web$ext").Path
+          $env:PONDS_EXECUTOR_BIN = (Resolve-Path "../target/local/thousandponds-executor$ext").Path
+          npx --no-install playwright test -c playwright.web.config.ts
+
+  appimage-update:
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare an isolated Linux desktop and AppImage tools
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(id -u)" -ne 0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl wget file libwebkit2gtk-4.1-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev squashfs-tools libfuse2 patchelf \
+            fcitx5-frontend-gtk3 ibus-gtk3 xvfb xauth xdotool dbus-x11 fonts-noto-cjk openssl util-linux
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Verify AppImage rejections, upgrade, relaunch and SQLite through Chrome with temporary keys
+        run: python -IB scripts/test_linux_update.py
+
+  terminal:
+    if: github.repository == 'napgu/thousandponds' && github.repository_id == '1500988729' && github.event.repository.private == false
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, package: local}
+          - {os: windows-2022, package: local}
+          - {os: ubuntu-22.04, package: appimage}
+          - {os: windows-2022, package: nsis}
+    timeout-minutes: 55
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        if: matrix.package != 'local'
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+      - name: Build the release binaries with the actual terminal runtime
+        if: matrix.package == 'local'
+        run: python -IB scripts/package_local.py
+      - name: Approve a native CLI command and verify its cwd in Chrome
+        if: matrix.package == 'local'
+        shell: pwsh
+        run: |
+          $env:CHROMIUM_PATH = if ($IsWindows) {
+            Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          } else { (Get-Command google-chrome).Source }
+          node desktop/tests/browser-pty.mjs target/local
+      - name: Create, modify and read a random file in the Windows workspace sandbox
+        if: runner.os == 'Windows' && matrix.package == 'local'
+        run: python -IB scripts/test_native_pty.py target/local --preset manual
+      - name: Prepare the disposable Linux desktop and input methods
+        if: matrix.package == 'appimage'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl wget file libwebkit2gtk-4.1-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev squashfs-tools libfuse2 patchelf \
+            fcitx5-frontend-gtk3 ibus-gtk3 xvfb xauth xdotool dbus-x11 locales fonts-noto-cjk fcitx5 \
+            fcitx5-pinyin fcitx5-module-xorg fcitx5-module-pinyinhelper libime-data-language-model ibus ibus-libpinyin
+          sudo locale-gen zh_CN.UTF-8
+      - name: Build an unsigned launcher package without publishing
+        id: build_installer
+        if: matrix.package != 'local'
+        working-directory: desktop
+        run: npm run tauri build -- --bundles ${{ matrix.package }} -- --locked
+      - name: Exercise the actual AppImage, launcher, Chrome and SQLite under Xvfb
+        if: matrix.package == 'appimage'
+        run: |
+          install -m755 target/release/bundle/appimage/*.AppImage "$RUNNER_TEMP/ThousandPonds.AppImage"
+          bash scripts/test_appimage_ime.sh "$RUNNER_TEMP/ThousandPonds.AppImage"
+      - name: Open the registered browser and edit real files via the installed GTK picker and Codex
+        if: matrix.package == 'appimage'
+        run: python -IB scripts/test_linux_launcher.py "$RUNNER_TEMP/ThousandPonds.AppImage"
+      - name: Exercise the installed launcher, Chrome, directory picker, local confirmation and uninstall
+        if: matrix.package == 'nsis'
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $packages = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          if ($packages.Count -ne 1) { throw 'Expected one unsigned test installer' }
+          ./scripts/windows_smoke.ps1 -Installer $packages[0].FullName -ConfirmDisposable
+      - name: Upgrade a disposable NSIS installation via Web with temporary keys and verify SQLite
+        if: matrix.package == 'nsis'
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'com.water555.thousandponds'
+          Rename-Item -LiteralPath (Join-Path $root 'local-v1') -NewName 'ordinary-smoke-v1'
+          ./scripts/windows_update_smoke.ps1 -ConfirmDisposable
+      - name: Install and open the NSIS package as a fresh standard user and reconfirm trust after restart
+        if: ${{ !cancelled() && matrix.package == 'nsis' && steps.build_installer.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $packages = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          if ($packages.Count -ne 1) { throw 'Expected one unsigned test installer' }
+          ./scripts/windows_standard_smoke.ps1 -Installer $packages[0].FullName -ConfirmDisposable

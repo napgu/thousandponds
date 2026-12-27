@@ -16,7 +16,6 @@ import {
   unfinished,
 } from './ipc'
 import { Select } from './select'
-import { browser } from './transport'
 import { useApp, type View } from './state'
 import { CodexProcesses, matchesProcess, ProcessBadge, ProcessFacts, retention, TaskExecution, taskScope } from './processes'
 import { ReviewRecords, TaskQuestion } from './project'
@@ -341,9 +340,7 @@ function TaskDetails({ t, change }: { t: Task; change: (id: ID) => void }) {
             <dd>{t.project === undefined ? '暂无项目授权记录' : t.project
               ? '项目任务 · 仅本次任务树 · ' + (events.some((e) => e.kind === 'project')
                 ? '本级操作见执行记录' : '本级暂无项目操作记录')
-              : browser
-                ? '本次未授权项目。新任务需先在执行端预选目录，再点「选择项目」并确认授权。'
-                : '本次未授权项目。若需访问本机目录，请为新任务点「选择项目」，选择一个或多个文件夹并确认授权。旧任务不会重跑。'}</dd>
+              : '本次未授权项目。若需访问本机目录，请为新任务点「选择项目」，选择一个或多个文件夹并确认授权。旧任务不会重跑。'}</dd>
           </>
         )}
         {t.phase && t.phase !== 'standard' && (

@@ -7,18 +7,19 @@
     "beforeDevCommand": { "script": "npm run build:desktop", "wait": true },
     "beforeBuildCommand": "npm run build:desktop",
     "beforeBundleCommand": "npm run agent:prepare -- --check",
-    "frontendDist": "../dist"
+    "frontendDist": "../launcher"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
         "title": "千潭阁",
         "create": false,
-        "width": 1280,
-        "height": 820,
-        "minWidth": 880,
-        "minHeight": 620,
+        "width": 410,
+        "height": 248,
+        "minWidth": 340,
+        "minHeight": 240,
         "center": true,
         "devtools": false,
         "dragDropEnabled": false
@@ -28,9 +29,9 @@
       "capabilities": [
         {
           "identifier": "local-main",
-          "description": "仅内置主窗口可发起用户操作",
+          "description": "仅内置启动器可打开网页或复制链接",
           "windows": ["main"],
-          "permissions": ["allow-dispatch"]
+          "permissions": ["allow-launch"]
         }
       ],
       "csp": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"

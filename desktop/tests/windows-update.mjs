@@ -1,8 +1,8 @@
-// Installed updater-fixture build on a disposable runner. No fake IPC, browser
-// navigation, credential input, CLI calls or use of the public releases button.
+// Installed updater-fixture on a disposable runner. Only the real launcher
+// supplies the URL. No injected IPC, credentials or public release requests.
 import { readFile } from 'node:fs/promises'
-import { setTimeout as delay } from 'node:timers/promises'
-import { chromium, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
+import { openBrowser } from './windows-browser.mjs'
 
 const [, , port, action] = process.argv
 if (process.platform !== 'win32' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
@@ -12,27 +12,8 @@ if (process.platform !== 'win32' || process.env.RUNNER_ENVIRONMENT !== 'github-h
 }
 
 const previous = '0.1.0'
-const next = '0.1.1-preview.1'
+const next = '0.1.1-preview.15'
 const assistant = '升级验收 Windows'
-const local = /^http:\/\/tauri\.localhost\/(?:index\.html)?$/
-const deadline = Date.now() + 30_000
-let browser
-async function connect() {
-  while (Date.now() < deadline) {
-    if (!browser?.isConnected()) {
-      browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, {
-        noDefaults: true,
-        timeout: Math.max(1, deadline - Date.now()),
-      }).catch(() => undefined)
-    }
-    const pages = browser?.contexts().flatMap(c => c.pages()).filter(p => local.test(p.url())) ?? []
-    if (pages.length > 1) throw Error('Multiple packaged main documents')
-    if (pages.length === 1) return pages[0]
-    await delay(250)
-  }
-  throw Error('Installed WebView2 document not ready')
-}
-
 async function exercise(page) {
   page.setDefaultTimeout(15_000)
   const button = name => page.getByRole('button', { name, exact: true })
@@ -86,32 +67,33 @@ async function exercise(page) {
   await expect(installed).toBeDisabled()
   await approve.check()
   await expect(installed).toBeEnabled()
-  try {
-    await installed.click()
-  } catch (e) {
-    // A successful native handoff may terminate WebView2 before click returns.
-    // PowerShell independently requires process exit and the new binary and UI.
-    if (action !== 'upgrade' || (!page.isClosed() && browser.isConnected())) throw e
-  }
+  // The installed host can exit during a successful handoff. Wait for
+  // the browser's request to settle before closing our separate browser.
+  // PowerShell checks actual replacement, relaunch and data retention.
+  const [request] = await Promise.all([
+    page.waitForRequest(r => r.url() === session.origin + '/api/v1/commands' &&
+      r.method() === 'POST' && r.postDataJSON().op === 'install_update'),
+    installed.click(),
+  ])
+  const response = await request.response()
   if (action !== 'upgrade') {
+    if (!response?.ok()) throw Error('Expected an update rejection from the installed host')
     const rejection = { busy: /终端/, installer: /校验/, signature: /签名/ }
     await expect(error).toContainText(rejection[action], { timeout: 15_000 })
     await expect(installed).toHaveCount(0)
   }
 }
 
-let installedPage
+const session = await openBrowser(port)
 try {
-  installedPage = await connect()
-  await exercise(installedPage)
+  await exercise(session.page)
   console.log('Installed updater UI step completed', action)
 } catch (error) {
   // Only the dedicated, locally generated fixture contains synthetic content.
-  const settings = installedPage?.getByRole('region', { name: '软件更新' })
+  const settings = session.page.getByRole('region', { name: '软件更新' })
   const state = await settings?.textContent({ timeout: 1000 }).catch(() => '')
   console.error('Installed update step', action, state?.slice(0, 240) ?? 'No settings panel')
   throw error
 } finally {
-  // For connectOverCDP this releases only the client-side connection.
-  if (browser?.isConnected()) await browser.close()
+  await session.browser.close()
 }

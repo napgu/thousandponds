@@ -1,4 +1,4 @@
-//! The three client presets from Codex 0.178.0, plus the .11 protocol.
+//! The three client presets from Codex 0.180.0, plus the .11 protocol.
 //! Dynamic project tools run in the host. They do not go through Codex's
 //! native approval reviewer and must independently enforce the grant.
 use super::{Job, Result, TurnError};
@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use thousandponds_core::CodexMode;
 
 pub(super) fn incompatible() -> TurnError {
-    TurnError::Failed(
-        "无法核实 Codex 0.178.0 的审批策略、复核者、沙箱或项目目录。已停止，未切换权限或来源。"
-            .into(),
-    )
+    TurnError::Failed(format!(
+        "无法核实 Codex {} 的协议、审批策略、复核者、沙箱或项目目录。已停止，未切换权限或来源。",
+        crate::cli::codex_version()
+    ))
 }
 
 pub(super) struct Permissions {
@@ -26,6 +26,9 @@ impl Permissions {
             let paths = job.projects.paths(job.store, job.lease)?;
             if paths.is_empty() || paths.iter().any(|root| root == work) {
                 return Err(incompatible());
+            }
+            for path in &paths {
+                crate::project::check_cwd(path).map_err(TurnError::Failed)?;
             }
             paths
         } else {
@@ -50,6 +53,14 @@ impl Permissions {
         }
     }
 
+    pub(super) fn root_count(&self) -> usize {
+        self.roots.len()
+    }
+
+    fn cwd(&self) -> &Path {
+        self.roots.first().unwrap_or(&self.work)
+    }
+
     fn workspace(&self) -> &[PathBuf] {
         if self.roots.is_empty() {
             std::slice::from_ref(&self.work)
@@ -63,28 +74,33 @@ impl Permissions {
         params["sandbox"] = json!(sandbox);
         params["approvalPolicy"] = json!(approval);
         params["approvalsReviewer"] = json!(reviewer);
-        // Never cd into an untrusted project. This keeps project-local
-        // configuration, hooks, tools and auth out of the private profile.
-        params["cwd"] = json!(self.work);
+        // The stdio process bootstraps in an empty private directory. Only
+        // the verified ephemeral thread runs in the owner's chosen primary
+        // root. Do not persist Codex trust or enable project-local settings.
+        params["cwd"] = json!(self.cwd());
         params["runtimeWorkspaceRoots"] = json!(self.workspace());
     }
 
     pub fn verify(&self, result: &Value) -> Result<()> {
         let (_, approval, reviewer) = self.preset();
+        // Codex includes cwd implicitly in workspaceWrite. The RPC echoes
+        // only additional paths in writableRoots, but all paths in both
+        // runtimeWorkspaceRoots arrays, in picker order.
+        let additional = self.roots.get(1..).unwrap_or_default();
         let sandbox = match self.mode {
             CodexMode::Legacy => json!({"type":"readOnly","networkAccess":false}),
             CodexMode::AutoReview | CodexMode::Manual => json!({
-                "type":"workspaceWrite","writableRoots":self.roots,"networkAccess":false,
+                "type":"workspaceWrite","writableRoots":additional,"networkAccess":false,
                 "excludeTmpdirEnvVar":true,"excludeSlashTmp":true
             }),
             CodexMode::FullAccess => json!({"type":"dangerFullAccess"}),
         };
-        if result["cwd"] != json!(self.work)
-            || result["thread"]["cwd"] != json!(self.work)
+        if result["cwd"] != json!(self.cwd())
+            || result["thread"]["cwd"] != json!(self.cwd())
             || result["runtimeWorkspaceRoots"] != json!(self.workspace())
             || result["thread"]["environments"]
                 != json!([{
-                    "environmentId": "local", "cwd": self.work, "runtimeWorkspaceRoots":self.workspace()
+                    "environmentId": "local", "cwd": self.cwd(), "runtimeWorkspaceRoots":self.workspace()
                 }])
             || result["approvalPolicy"] != approval
             || result["approvalsReviewer"] != reviewer
@@ -104,7 +120,7 @@ impl Permissions {
             values.next().is_some_and(|item| item["enabled"] == enabled) && values.next().is_none()
         };
         // A thread can echo the reviewer even if the feature is unavailable.
-        // In 0.178.0 unified_exec can stay enabled even when disabled
+        // In 0.180.0 unified_exec can stay enabled even when disabled
         // explicitly. It selects a shell implementation. Check the actual
         // shell capability here and independently pin shell_type=disabled.
         // Fail before a turn, without retrying as another preset.
@@ -139,10 +155,10 @@ mod tests {
             mode: CodexMode::AutoReview,
         };
         let ok = json!({
-            "cwd":p.work,"thread":{"cwd":p.work,"environments":[{"environmentId":"local",
-                "cwd":p.work,"runtimeWorkspaceRoots":p.roots}]},"runtimeWorkspaceRoots":p.roots,
+            "cwd":p.cwd(),"thread":{"cwd":p.cwd(),"environments":[{"environmentId":"local",
+                "cwd":p.cwd(),"runtimeWorkspaceRoots":p.roots}]},"runtimeWorkspaceRoots":p.roots,
             "approvalPolicy":"on-request","approvalsReviewer":"auto_review","instructionSources":[],
-            "sandbox":{"type":"workspaceWrite","writableRoots":p.roots,
+            "sandbox":{"type":"workspaceWrite","writableRoots":["/two"],
                 "networkAccess":false,"excludeSlashTmp":true,"excludeTmpdirEnvVar":true}
         });
         p.verify(&ok).unwrap();
@@ -151,7 +167,7 @@ mod tests {
             ("/approvalsReviewer", json!("user")),
             ("/approvalsReviewer", Value::Null),
             ("/cwd", json!("/")),
-            ("/thread/cwd", json!("/one")),
+            ("/thread/cwd", json!("/private/work")),
             ("/thread/environments/0/environmentId", json!("remote")),
             ("/thread/environments/0/runtimeWorkspaceRoots", json!(["/"])),
             ("/instructionSources", json!(["untrusted"])),
@@ -162,6 +178,8 @@ mod tests {
             ("/sandbox/excludeSlashTmp", json!(false)),
             ("/sandbox/excludeTmpdirEnvVar", json!(false)),
             ("/sandbox/writableRoots", json!(["/one", "/two", "/extra"])),
+            ("/sandbox/writableRoots", json!([])),
+            ("/sandbox/writableRoots", json!(["/one", "/two"])),
         ] {
             let mut changed = ok.clone();
             *changed.pointer_mut(key).unwrap() = bad;

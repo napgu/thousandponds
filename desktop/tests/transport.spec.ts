@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import type { Command, Snapshot } from '../src/ipc'
-import { connect } from './fixture'
+import { connect, expectOnlySession } from './fixture'
 import { choose, combo, expectOptions } from './choices'
 
 function sample(): Snapshot {
@@ -58,7 +58,7 @@ test('选择框中方向键只浏览，Escape 逐层退出，Tab 继续表单，
     changes.push(request)
     return { ok: true, id: null }
   })
-  const settings = page.getByRole('button', { name: '全局设置' })
+  const settings = page.getByRole('button', { name: '全局设置', exact: true })
   await settings.click()
   const dialog = page.getByRole('dialog')
   const shortcut = combo(dialog, '发送快捷键')
@@ -154,7 +154,7 @@ test('IPC 回执丢失时不回显秘密、不自动重试', async ({ page }) =>
     changes++
     throw new Error(marker)
   })
-  await page.getByRole('button', { name: '全局设置' }).click()
+  await page.getByRole('button', { name: '全局设置', exact: true }).click()
   await page.getByRole('button', { name: '供应商设置' }).click()
   await page.getByRole('button', { name: '添加供应商' }).click()
   const dialog = page.getByRole('dialog')
@@ -184,7 +184,7 @@ test('获取模型时锁定目标，切换地址或协议后清空旧密钥和�
     await pending
     return { ok: true, models: ['one', 'two'] }
   })
-  await page.getByRole('button', { name: '全局设置' }).click()
+  await page.getByRole('button', { name: '全局设置', exact: true }).click()
   await page.getByRole('button', { name: '供应商设置' }).click()
   await page.getByRole('button', { name: '添加供应商' }).click()
   const dialog = page.getByRole('dialog')
@@ -306,7 +306,7 @@ test('递归委派需主动勾选，切换到单次 CLI 清除选择，提交失
   await draft.fill('分别核对目录和正文')
   await choose(backend, '内置 Codex · 单次文本')
   await expect(recursive).toHaveCount(0)
-  await choose(backend, '内置 Codex 0.178.0')
+  await choose(backend, '内置 Codex 0.180.0')
   await expect(recursive).not.toBeChecked()
   await recursive.check()
   await draft.press('Enter')
@@ -425,6 +425,8 @@ test('交互式 CLI 可独立打开，六种选择只传本次用户确认的工
       await expect(launch).toBeDisabled()
       await expect(confirm).not.toBeChecked()
       await dialog.getByRole('radio', { name, exact: true }).check()
+      if (backend === 'codex') await expect(dialog).toContainText('系统终端使用内置 Codex 0.180.0')
+      else await expect(dialog).not.toContainText('系统终端使用')
       if (mode === 'api') {
         await dialog.getByRole('radio', { name: '独立 API' }).check()
         await expect(dialog).toContainText(protocol)
@@ -536,7 +538,7 @@ test('Windows 不提供单次文本任务，交互式 CLI 由用户从侧栏打�
     return { ok: true, id: null }
   })
   await page.locator('.tree-link').click()
-  await expectOptions(combo(page, '执行方式'), ['内置 Codex 0.178.0'])
+  await expectOptions(combo(page, '执行方式'), ['内置 Codex 0.180.0'])
   await page.getByRole('button', { name: '交互式 CLI' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('终端要求').click()
@@ -725,7 +727,7 @@ test('Codex 进程详情实时显示退出码和失败原因，不带入任务�
   await page.keyboard.press('Escape')
   await expect(entry.locator('b')).toHaveCount(0)
   await expect(page.getByLabel('任务文本')).toHaveValue('未发送的草稿')
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(page)
   const run = page.locator('.tree .process-link')
   await expect(run).toContainText('失败')
   await run.click()
@@ -1007,14 +1009,14 @@ test('每次项目发送须单独确认，身份变化或回执丢失时不代�
   await expect(confirm).not.toBeChecked()
   await page.keyboard.press('Escape')
   await choose(combo(page, '执行方式'), '内置 Codex · 单次文本')
-  await choose(combo(page, '执行方式'), '内置 Codex 0.178.0')
+  await choose(combo(page, '执行方式'), '内置 Codex 0.180.0')
   await expect(page.locator('.project-path')).toHaveCount(0)
   expect(requests.slice(2)).toEqual([{
     op: 'submit', assistantId: 'assistant', prompt: '改动项目', sessionId: null,
     serviceId: 'v2', authorized: true, projectId: project.id, projectAuthorized: true,
     codexMode: 'auto_review', assistantInteraction: true,
   }])
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(page)
 })
 
 test('窄窗开合资料栏保留多目录，Full Access 绑定本次目录和独立确认，提交不携带原始路径', async ({ page }) => {
@@ -1109,7 +1111,7 @@ test('窄窗开合资料栏保留多目录，Full Access 绑定本次目录和�
       authorized: true, projectId: 'both', projectAuthorized: true, codexMode: 'full_access',
       assistantInteraction: false, fullAccessConfirmed: true },
   ])
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(page)
 })
 
 test('审批只绑定打开的单项请求，轮询、并发和失效都不会切换批准对象', async ({ page }) => {

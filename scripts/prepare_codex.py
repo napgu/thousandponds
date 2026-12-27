@@ -42,8 +42,12 @@ def verify(path, digest, size=None):
             raise ValueError(f"Codex SHA-256 mismatch: {path.name}")
 
 
+def version(name):
+    return PINS["platforms"][name].get("version", PINS["version"])
+
+
 def download(path, name, size):
-    url = f"https://registry.npmjs.org/@openai/codex/-/codex-{PINS['version']}-{name}.tgz"
+    url = f"https://registry.npmjs.org/@openai/codex/-/codex-{version(name)}-{name}.tgz"
     print(f"Fetching {url}", flush=True)
     with urlopen(url, timeout=120) as src, path.open("xb") as dst:
         if src.status != 200 or src.geturl() != url:
@@ -62,15 +66,42 @@ def extract(archive, pin, binary):
         if hashlib.file_digest(src, "sha512").digest() != base64.b64decode(pin["sha512"], validate=True):
             raise ValueError("Codex archive SHA-512 mismatch")
         src.seek(0)
-        member = f"package/vendor/{pin['vendor']}/bin/{binary.name}"
+        if "archiveSha256" in pin:
+            if hashlib.file_digest(src, "sha256").hexdigest() != pin["archiveSha256"]:
+                raise ValueError("Codex GitHub archive SHA-256 mismatch")
+            src.seek(0)
+        prefix = f"package/vendor/{pin['vendor']}"
+        # Never derive a destination path from the archive. Windows Codex checks
+        # for both sandbox helpers next to its executable before trying PATH.
+        remaining = {f"{prefix}/bin/{binary.name}": (binary, pin)}
+        for filename, helper in pin.get("helpers", {}).items():
+            remaining[f"{prefix}/codex-resources/{filename}"] = (binary.parent / filename, helper)
+        expected = set(remaining)
         with tarfile.open(fileobj=src, mode="r:gz") as package:
-            matches = [entry for entry in package if entry.name == member]
-            if len(matches) != 1 or not matches[0].isfile() or matches[0].size != pin["size"]:
-                raise ValueError("Unexpected Codex archive layout")
-            with package.extractfile(matches[0]) as data, binary.open("xb") as dst:
-                shutil.copyfileobj(data, dst, 1024 * 1024)
-    verify(binary, pin["sha256"], pin["size"])
-    binary.chmod(0o755)
+            for entry in package:
+                if entry.name not in expected:
+                    continue
+                resource = remaining.pop(entry.name, None)
+                if not resource or not entry.isfile() or entry.size != resource[1]["size"]:
+                    raise ValueError("Unexpected Codex archive layout")
+                path, record = resource
+                with package.extractfile(entry) as data, path.open("xb") as dst:
+                    shutil.copyfileobj(data, dst, 1024 * 1024)
+                verify(path, record["sha256"], record["size"])
+                path.chmod(0o755)
+        if remaining:
+            raise ValueError("Incomplete Codex archive layout")
+
+
+def previous_cache(binary, pin):
+    # An upgrade may replace only the exact prior build. Unknown bytes and
+    # symlinks fail closed until an explicit --archive is supplied.
+    if not pin.get("previousSha256") or binary.is_symlink() or not binary.is_file():
+        return False
+    if binary.stat().st_size == pin["size"]:
+        return False
+    with binary.open("rb") as src:
+        return hashlib.file_digest(src, "sha256").hexdigest() == pin["previousSha256"]
 
 
 def prepare(folder, name, *, check=False, archive=None):
@@ -78,22 +109,27 @@ def prepare(folder, name, *, check=False, archive=None):
     binary = folder / ("codex.exe" if name == "win32-x64" else "codex")
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("Missing native Codex resource directory")
-    if {p.name for p in folder.iterdir()} - {binary.name} != PINS["notices"].keys():
+    resources = {**pin.get("helpers", {}), binary.name: pin}
+    if {p.name for p in folder.iterdir()} - resources.keys() != PINS["notices"].keys():
         raise ValueError("Missing notices or unexpected file in codex-agent")
     for filename, digest in PINS["notices"].items():
         verify(folder / filename, digest)
-    if not check and (archive or not binary.exists()):
+    if not check and (archive or not os.path.lexists(binary) or previous_cache(binary, pin)):
         with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".codex-prepare-") as directory:
             staged = Path(directory) / binary.name
             if not archive:
                 archive = Path(directory) / "codex.tgz"
                 download(archive, name, pin["archiveSize"])
             extract(archive, pin, staged)
-            staged.replace(binary)
-    verify(binary, pin["sha256"], pin["size"])
-    mode = binary.stat().st_mode
-    if os.name != "nt" and (mode & 0o111 != 0o111 or mode & 0o6002):
-        raise ValueError("Expected Codex executable permissions without set-id or world-write")
+            # Publish the primary executable last, only after authenticating every file.
+            for filename in resources:
+                (staged.parent / filename).replace(folder / filename)
+    for filename, record in resources.items():
+        path = folder / filename
+        verify(path, record["sha256"], record["size"])
+        mode = path.stat().st_mode
+        if os.name != "nt" and (mode & 0o111 != 0o111 or mode & 0o6002):
+            raise ValueError("Expected Codex executable permissions without set-id or world-write")
     return binary
 
 
@@ -106,6 +142,7 @@ if __name__ == "__main__":
     flags.add_argument("--archive", type=Path, help="Use the exact platform npm .tgz offline")
     args = parser.parse_args()
     try:
-        print(f"Verified Codex {PINS['version']} at {prepare(DEST, target(), **vars(args))}")
+        platform_name = target()
+        print(f"Verified Codex {version(platform_name)} at {prepare(DEST, platform_name, **vars(args))}")
     except (OSError, ValueError, EOFError, HTTPException, tarfile.TarError) as error:
         parser.error(f"Could not prepare Codex: {error}")

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { CredentialRequest, CredentialStatus, Reply, Snapshot } from '../src/ipc'
-import { connect } from './fixture'
+import { connect, expectOnlySession } from './fixture'
 
 const ready: CredentialStatus = { tool: 'ready', service: 'ready', installer: 'apt', packages: [], message: null }
 const missing: CredentialStatus = {
@@ -36,7 +36,7 @@ async function settings(page: Page, reply: (request: CredentialRequest) => Promi
         throw Error('Unexpected operation')
     }
   })
-  const open = page.getByRole('button', { name: '全局设置' })
+  const open = page.getByRole('button', { name: '全局设置', exact: true })
   const dialog = page.getByRole('dialog', { name: '全局设置' })
   const region = dialog.getByRole('region', { name: '系统凭证库' })
   await open.click()
@@ -88,7 +88,7 @@ test('从全局设置显式检查后才展示固定安装项，重复点击、�
   await expect(page.getByRole('button', { name: '打开系统浏览器' })).toBeEnabled()
   await page.getByRole('button', { name: '取消' }).click()
   expect(s.calls).toEqual([check, install])
-  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(page)
 })
 
 test('已有 Secret Service 时仅提示安装工具，取消和中断均不重试或泄露信息', async ({ page }) => {

@@ -63,7 +63,7 @@ def _attempt(target, path, size, deadline):
 def verify_public(tag, path, sign):
     """Compare anonymously, allowing for short-lived 404s or a stale channel manifest."""
     limit = _limit(tag, path.name, sign)
-    if sign.release.DOWNLOAD != "https://github.com/wsw12321/thousandponds/releases/download":
+    if sign.release.DOWNLOAD != f"https://github.com/{sign.gate.REPOSITORY}/releases/download":
         raise ValueError("Unexpected release origin")
     target = f"{sign.release.DOWNLOAD}/{tag}/{path.name}".removeprefix("https://github.com")
     if path.is_symlink() or not path.is_file() or not 0 < (size := path.stat().st_size) <= limit:

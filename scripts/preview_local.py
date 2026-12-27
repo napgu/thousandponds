@@ -41,6 +41,8 @@ def layout(platform, version, source):
     files = {f"thousandponds-{role}{suffix}": (0o755, PROGRAM_LIMIT, None)
              for role in ("executor", "web")}
     files[f"codex-agent/codex{suffix}"] = (0o755, pin["size"], pin["sha256"])
+    for name, helper in pin.get("helpers", {}).items():
+        files[f"codex-agent/{name}"] = (0o755, helper["size"], helper["sha256"])
     for name, digest in CODEX["notices"].items():
         files[f"codex-agent/{name}"] = (0o644, TEXT_LIMIT, digest)
     files[MANIFEST] = (0o644, TEXT_LIMIT, None)

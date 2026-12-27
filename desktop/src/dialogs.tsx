@@ -11,7 +11,6 @@ import { CodexProcesses } from './processes'
 import { Interactive } from './interactive'
 import { GrantDetails, ProjectGrant, ProjectTrust, ReviewProject, TrustedProjects } from './project'
 import { UpdateSettings } from './updates'
-import { browser } from './transport'
 import { CredentialSettings } from './credentials'
 
 function Submit({ label, disabled, danger }: { label: string; disabled?: boolean; danger?: boolean }) {
@@ -287,7 +286,7 @@ function RecordMemory({ owner }: { owner?: string }) {
 }
 
 function Settings() {
-  const { snapshot, write, busy, offline, updater, preferences, changePreferences, go } = useApp()
+  const { snapshot, write, busy, offline, updater, installed, preferences, changePreferences, savingPreferences, go } = useApp()
   const provider = snapshot.providers.find((p) => p.isDefault)
   return (
     <>
@@ -298,7 +297,7 @@ function Settings() {
           <label>
             发送快捷键
             <Select
-              label="发送快捷键" value={preferences.ctrlToSend ? 'ctrl' : 'enter'}
+              label="发送快捷键" value={preferences.ctrlToSend ? 'ctrl' : 'enter'} disabled={busy}
               onChange={(value) => changePreferences({ ctrlToSend: value === 'ctrl' })}
               options={[
                 { value: 'enter', label: 'Enter 发送，Ctrl + Enter 或 Shift + Enter 换行' },
@@ -321,64 +320,60 @@ function Settings() {
             />
           </label>
           <small>
-            助手模型服务在启动进程时选用此来源。{!browser && snapshot.cliTextSupported && 'Codex 单次文本任务在提交时固定来源。'}
-            校验失败时停止，授权和计费方式不变。{!browser && '交互式 CLI 仍需本机安装。'}
+            助手模型服务在启动进程时选用此来源。{snapshot.cliTextSupported && 'Codex 单次文本任务在提交时固定来源。'}
+            校验失败时停止，授权和计费方式不变。网页终端可单独选择 Codex 来源。系统终端中的 Codex 沿用上方来源，Claude Code 和 OpenCode 需本机安装。
           </small>
           <label className="check">
             <input
               type="checkbox"
+              disabled={busy}
               checked={preferences.defaultDelegation}
               onChange={(e) => changePreferences({ defaultDelegation: e.target.checked })}
             />
             新建助手时默认授权管理下级并分派任务
           </label>
           <small>可在创建或绑定模型时单独调整，已绑定的助手不受影响。</small>
-          <button className="rail-action" aria-label="供应商设置" onClick={() => go({ name: 'providers' })}>
+          {savingPreferences && <small role="status">正在保存偏好设置…</small>}
+          <button className="rail-action" aria-label="供应商设置" disabled={savingPreferences} onClick={() => go({ name: 'providers' })}>
             <Server size={16} />
             供应商设置
-            <small className="cut">{provider ? provider.name + ' · ' + provider.defaultModel : browser ? '本机配置说明' : '添加供应商'}</small>
+            <small className="cut">{provider ? provider.name + ' · ' + provider.defaultModel : '添加供应商'}</small>
             <ChevronRight size={16} />
           </button>
           <TrustedProjects />
         </section>
-        {browser ? (
-          <div className="runtime-settings">
-            <h3>本机执行端</h3>
-            <dl>
-              <dt>状态</dt>
-              <dd>{offline ? '连接已断开' : snapshot.workerRunning ? '运行中' : '已停止'}</dd>
-              <dt>系统凭证库</dt>
-              <dd>{snapshot.keychainSupported ? '使用时验证访问权限' : '未检测到凭证库工具'}</dd>
-            </dl>
-            <p>使用已保存的密钥需要本机系统凭证库。Linux 需安装 libsecret-tools，执行端所在的用户会话需连接并解锁 Secret Service。</p>
-            <p>在执行端的终端输入 <code>project 目录绝对路径</code> 预选项目。多个目录可在启动时重复指定 <code>--project</code>。每次发送前均需确认授权，网页不支持 Full Access。</p>
-            <p>交互式 CLI、单次 CLI 文本、登录启动和软件更新仅在原桌面版提供。请先停止执行端再启动原桌面版。</p>
-            <p>关闭网页或退出会话不会停止任务。在执行端或网页服务的终端输入 <code>quit</code> 或按 Ctrl+C 可停止对应进程。</p>
-          </div>
-        ) : (
-          <div className="runtime-settings">
-            <h3>运行设置</h3>
-            <dl>
-              <dt>本机后台</dt>
-              <dd>{offline ? '连接已断开' : snapshot.workerRunning ? '运行中' : '已停止'}</dd>
-              <dt>系统凭证库</dt>
-              <dd><CredentialSettings /></dd>
+        <section className="runtime-settings" aria-labelledby="runtime-title">
+          <h3 id="runtime-title">运行设置</h3>
+          <dl>
+            <dt>本机后台</dt>
+            <dd>{offline ? '连接已断开' : snapshot.workerRunning ? '运行中' : '已停止'}</dd>
+            <dt>系统凭证库</dt>
+            <dd><CredentialSettings /></dd>
+            {installed && <>
               <dt>登录时启动</dt>
               <dd>{snapshot.autostart === null ? '状态不可用' : snapshot.autostart ? '已开启' : '已关闭'}</dd>
-            </dl>
-            <p>关闭窗口后，后台会继续运行。可从托盘或再次打开应用恢复窗口。退出应用、关机或休眠会暂停待命。</p>
-            {snapshot.autostart !== null && (
-              <button
-                className="outline"
-                disabled={busy}
-                onClick={() => void write({ op: 'set_autostart', enabled: !snapshot.autostart }, '启动设置已更新')}
-              >
-                {snapshot.autostart ? '关闭' : '开启'}登录时启动
-              </button>
-            )}
-            <UpdateSettings updater={updater} blocked={busy} />
-          </div>
-        )}
+            </>}
+          </dl>
+          <p>关闭网页或退出网页会话后，后台会继续运行。请及时回来处理审批和询问。</p>
+          {installed && snapshot.autostart !== null && (
+            <button
+              className="outline"
+              disabled={busy}
+              onClick={() => void write({ op: 'set_autostart', enabled: !snapshot.autostart }, '启动设置已更新')}
+            >
+              {snapshot.autostart ? '关闭' : '开启'}登录时启动
+            </button>
+          )}
+          {installed ? <UpdateSettings updater={updater} blocked={busy} /> : (
+            <section className="updates" aria-labelledby="manual-update-title">
+              <h3 id="manual-update-title">软件更新</h3>
+              <p>当前使用独立运行包。请在
+                <a href="https://github.com/napgu/thousandponds/releases" target="_blank" rel="noopener noreferrer">发布页</a>
+                下载并验证新版 ThousandPonds-Local。任务结束后停止两个进程，备份数据，再从新目录启动新版。
+              </p>
+            </section>
+          )}
+        </section>
       </div>
     </>
   )
@@ -397,7 +392,12 @@ function Body({ modal }: { modal: Modal }) {
     case 'create':
       return <Create parent={modal.parent} />
     case 'interactive':
-      return <Interactive initial={modal.backend} />
+      return (
+        <Interactive
+          initial={modal.backend} selected={modal.project} initialMode={modal.mode}
+          initialSource={modal.source} initialPermission={modal.codexMode}
+        />
+      )
     case 'processes':
       return <CodexProcesses />
     case 'trust':
@@ -435,7 +435,7 @@ function Body({ modal }: { modal: Modal }) {
 }
 
 export function Dialogs({ modal }: { modal: Modal }) {
-  const { show, error, offline } = useApp()
+  const { show, error, offline, refresh } = useApp()
   const dialog = useRef<HTMLDialogElement>(null)
   // Close before unmount so the browser can return focus to the trigger.
   useLayoutEffect(() => {
@@ -451,8 +451,8 @@ export function Dialogs({ modal }: { modal: Modal }) {
     return () => node.close()
   }, [])
   useEffect(() => {
-    if (error) dialog.current?.querySelector('[role=alert]')?.scrollIntoView({ block: 'nearest' })
-  }, [error])
+    if (error || offline) dialog.current?.querySelector('[role=alert]')?.scrollIntoView({ block: 'nearest' })
+  }, [error, offline])
   return (
     <dialog
       className={
@@ -480,7 +480,8 @@ export function Dialogs({ modal }: { modal: Modal }) {
       {(error || offline) && (
         <div role="alert" className="warning">
           <AlertCircle size={16} />
-          {error || offline}
+          <span>{[error, offline].filter(Boolean).join(' ')}</span>
+          {offline && <button className="outline" onClick={() => void refresh()}>重新连接</button>}
         </div>
       )}
     </dialog>

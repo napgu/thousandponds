@@ -1,20 +1,79 @@
-//! Codex 0.178.0 interactive launcher. The parent owns the TTY, clean environment,
+//! Codex 0.180.0 interactive launcher. The parent owns the TTY, clean environment,
 //! private session directory and model-locked Responses relay.
-use super::Api;
+use super::{Api, CodexMode, Settings};
 use std::{fs, io, path::Path, process::Command};
 
 const POLICY_ERROR: &str = "无法确认 Codex 的系统或受管配置与独立 API 兼容，未启动。";
 const PROJECT_ERROR: &str = "无法隔离此项目的 Codex 配置，请检查项目配置后再使用独立 API。";
 
+// 0.180.0 translates workspace-write into read-only on Windows without a
+// sandbox backend. The TUI then rejects --add-dir before it can show setup.
+// For the owner's CLI use the pinned release's compatibility fallback, which
+// ranks below [windows].sandbox and elevated_windows_sandbox. Never replace
+// an explicit MXC/elevated choice with -c windows.sandbox="unelevated".
+#[cfg(any(windows, test))]
+pub(super) fn windows_workspace(
+    cmd: &mut Command,
+    preset: Option<CodexMode>,
+    private_api: bool,
+    unmanaged: bool,
+) {
+    if !unmanaged
+        || !matches!(
+            preset,
+            None | Some(CodexMode::AutoReview | CodexMode::Manual)
+        )
+    {
+        return;
+    }
+    if private_api {
+        cmd.args(["-c", r#"windows.sandbox="unelevated""#]);
+    } else {
+        cmd.args(["--enable", "experimental_windows_sandbox"]);
+    }
+}
+
 pub(super) fn configure(
     cmd: &mut Command,
     dir: &Path,
     api: Option<&Api<'_>>,
+    settings: &Settings,
 ) -> Result<(), String> {
-    // The caller sets current_dir. Let Codex handle its own login and trust UI.
-    let Some(api) = api else { return Ok(()) };
-    check_policy(dir)?;
-    configure_api(cmd, dir, api)
+    // Keep all authentication decisions in the native client for login.
+    // A private process prevents a running daemon from using a different
+    // environment or holding the terminal session open after cancellation.
+    cmd.args(["--no-daemon", "--cd"]).arg(dir);
+    match settings.preset.unwrap_or(CodexMode::AutoReview) {
+        CodexMode::AutoReview => cmd.arg("--approve-for-me"),
+        CodexMode::Manual => cmd.args([
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+            "-c",
+            r#"approvals_reviewer="user""#,
+        ]),
+        CodexMode::FullAccess => cmd.args([
+            "--sandbox",
+            "danger-full-access",
+            "--ask-for-approval",
+            "never",
+            "-c",
+            r#"approvals_reviewer="user""#,
+        ]),
+        CodexMode::Legacy => return Err(super::BAD_REQUEST.into()),
+    };
+    for (path, _) in &settings.additional {
+        cmd.arg("--add-dir").arg(path);
+    }
+    if let Some(api) = api {
+        check_policy(dir)?;
+        for (path, _) in &settings.additional {
+            check_project(path)?;
+        }
+        configure_api(cmd, api)?;
+    }
+    Ok(())
 }
 
 pub(super) fn check_policy(dir: &Path) -> Result<(), String> {
@@ -145,7 +204,7 @@ fn windows_shell_env(root: &Path) -> Result<String, String> {
     ))
 }
 
-fn configure_api(cmd: &mut Command, dir: &Path, api: &Api<'_>) -> Result<(), String> {
+fn configure_api(cmd: &mut Command, api: &Api<'_>) -> Result<(), String> {
     let port = api
         .origin
         .strip_prefix("http://127.0.0.1:")
@@ -178,16 +237,7 @@ fn configure_api(cmd: &mut Command, dir: &Path, api: &Api<'_>) -> Result<(), Str
     };
     cmd.env("CODEX_HOME", api.root.join("config"))
         .env("PONDS_RELAY_TOKEN", api.token)
-        .args(["--no-daemon", "--strict-config", "--cd"])
-        .arg(dir)
-        .args([
-            "--model",
-            api.model,
-            "--sandbox",
-            "workspace-write",
-            "--ask-for-approval",
-            "on-request",
-        ]);
+        .args(["--strict-config", "--model", api.model]);
     for setting in [
         r#"model_provider="thousandponds""#,
         r#"model_providers.thousandponds.name="ThousandPonds""#,
@@ -263,12 +313,90 @@ mod tests {
     fn daily_login_preserves_native_configuration() {
         let mut cmd = Command::new("codex");
         cmd.env_clear().env("CODEX_HOME", "/daily");
-        configure(&mut cmd, Path::new("/project"), None).unwrap();
-        assert_eq!(cmd.get_args().count(), 0);
+        configure(&mut cmd, Path::new("/project"), None, &Settings::default()).unwrap();
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["--no-daemon", "--cd", "/project", "--approve-for-me"]
+        );
         assert_eq!(
             cmd.get_envs().collect::<Vec<_>>(),
             [(OsStr::new("CODEX_HOME"), Some(OsStr::new("/daily")))]
         );
+    }
+
+    #[test]
+    fn windows_workspace_keeps_each_root_and_respects_managed_or_explicit_modes() {
+        for mode in [
+            None,
+            Some(CodexMode::AutoReview),
+            Some(CodexMode::Manual),
+            Some(CodexMode::FullAccess),
+        ] {
+            for api in [false, true] {
+                for unmanaged in [false, true] {
+                    let mut cmd = Command::new("codex");
+                    let settings = Settings {
+                        preset: mode,
+                        additional: vec![("/第二 项目".into(), "id".into())],
+                    };
+                    configure(&mut cmd, Path::new("/第一"), None, &settings).unwrap();
+                    let before = cmd.get_args().count();
+                    windows_workspace(&mut cmd, mode, api, unmanaged);
+                    let args = cmd
+                        .get_args()
+                        .map(|a| a.to_str().unwrap())
+                        .collect::<Vec<_>>();
+                    assert!(args.windows(2).any(|a| a == ["--add-dir", "/第二 项目"]));
+                    if !unmanaged || mode == Some(CodexMode::FullAccess) {
+                        assert_eq!(args.len(), before);
+                    } else {
+                        let expected = if api {
+                            ["-c", r#"windows.sandbox="unelevated""#]
+                        } else {
+                            ["--enable", "experimental_windows_sandbox"]
+                        };
+                        assert_eq!(&args[before..], expected);
+                        assert!(!args.contains(&"danger-full-access"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_presets_bind_native_cli_and_every_workspace_argument() {
+        for (preset, sandbox, approval) in [
+            (CodexMode::Manual, "workspace-write", "on-request"),
+            (CodexMode::FullAccess, "danger-full-access", "never"),
+        ] {
+            let mut cmd = Command::new("codex");
+            let settings = Settings {
+                preset: Some(preset),
+                additional: vec![
+                    ("/第二 项目".into(), "id".into()),
+                    ("/第三".into(), "id2".into()),
+                ],
+            };
+            configure(&mut cmd, Path::new("/第一"), None, &settings).unwrap();
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                [
+                    "--no-daemon",
+                    "--cd",
+                    "/第一",
+                    "--sandbox",
+                    sandbox,
+                    "--ask-for-approval",
+                    approval,
+                    "-c",
+                    r#"approvals_reviewer="user""#,
+                    "--add-dir",
+                    "/第二 项目",
+                    "--add-dir",
+                    "/第三",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -284,30 +412,28 @@ mod tests {
         let api = fixture(Path::new("/private/with \"quotes\""));
         let mut cmd = Command::new("codex");
         cmd.env_clear();
-        configure_api(&mut cmd, project, &api).unwrap();
+        configure(&mut cmd, project, None, &Settings::default()).unwrap();
+        configure_api(&mut cmd, &api).unwrap();
         let args = cmd
             .get_args()
             .map(|s| s.to_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(
-            &args[..10],
+            &args[..7],
             [
                 "--no-daemon",
-                "--strict-config",
                 "--cd",
                 project.to_str().unwrap(),
+                "--approve-for-me",
+                "--strict-config",
                 "--model",
-                api.model,
-                "--sandbox",
-                "workspace-write",
-                "--ask-for-approval",
-                "on-request",
+                api.model
             ]
         );
         assert!(!args.iter().any(|a| a.contains(api.token)));
         let mut settings = String::new();
         let mut disabled = Vec::new();
-        for pair in args[10..].chunks(2) {
+        for pair in args[7..].chunks(2) {
             match pair {
                 ["-c", value] => {
                     settings.push_str(value);
@@ -386,7 +512,7 @@ mod tests {
                 origin,
                 ..fixture(root)
             };
-            assert!(configure_api(&mut cmd, root, &api).is_err());
+            assert!(configure_api(&mut cmd, &api).is_err());
             assert_eq!(cmd.get_args().count(), 0);
         }
         let mut cmd = Command::new("codex");
@@ -394,12 +520,12 @@ mod tests {
             model: "--cloud",
             ..fixture(root)
         };
-        assert!(configure_api(&mut cmd, root, &api).is_err());
+        assert!(configure_api(&mut cmd, &api).is_err());
         let api = Api {
             token: "",
             ..fixture(root)
         };
-        assert!(configure_api(&mut cmd, root, &api).is_err());
+        assert!(configure_api(&mut cmd, &api).is_err());
     }
 
     #[test]

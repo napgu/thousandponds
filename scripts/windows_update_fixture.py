@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
 TAURI = DESKTOP / "node_modules/@tauri-apps/cli/tauri.js"
 OLD = "0.1.0"
-NEW = "0.1.1-preview.1"
+NEW = "0.1.1-preview.15"
 
 
 def build(version, out, scratch, env):

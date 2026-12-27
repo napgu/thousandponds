@@ -1,5 +1,7 @@
 //! A folder picker yields a one-use selection. The durable database binds an
 //! unrelated nonce to the resulting task tree. Neither is a filesystem path.
+mod access;
+pub(crate) use access::check_cwd;
 mod files;
 mod policy;
 pub(crate) use policy::Preapproval;
@@ -14,7 +16,7 @@ use crate::{responses::TurnError, worker::Job};
 use files::Root;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -103,8 +105,8 @@ struct Grant {
 
 #[derive(Default)]
 struct Registry {
-    selected: Option<trust::Selection>,
-    pending: Option<trust::Selection>,
+    selected: VecDeque<trust::Selection>,
+    pending: VecDeque<trust::Selection>,
     grants: HashMap<String, Grant>,
 }
 
@@ -128,11 +130,7 @@ impl Projects {
         // Hold the registry lock across the database commit. A fast worker
         // must not see the marker before its in-memory capability is ready.
         let mut registry = self.registry.lock().map_err(|_| EXPIRED)?;
-        let selection = registry
-            .selected
-            .as_ref()
-            .filter(|s| s.id == id)
-            .ok_or(EXPIRED)?;
+        let selection = registry.selection(&id)?;
         let roots = selection.bind(store)?;
         // A legacy sender only knows about the first displayed directory.
         if !multi_root_confirmed && roots.0.len() > 1 {
@@ -145,8 +143,7 @@ impl Projects {
         };
         let nonce = Uuid::new_v4().to_string();
         let task = submit(&nonce).map_err(|e| e.to_string())?;
-        registry.selected = None;
-        registry.pending = None;
+        registry.consume(&id);
         registry.grants.insert(
             nonce,
             Grant {

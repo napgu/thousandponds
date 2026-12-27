@@ -189,6 +189,10 @@ enum Request {
     DeleteMemory {
         id: String,
     },
+    SetWebPreferences {
+        ctrl_to_send: bool,
+        default_delegation: bool,
+    },
     SetAutostart {
         enabled: bool,
     },
@@ -203,12 +207,43 @@ pub fn browser_command_allowed(value: &Value) -> bool {
     if !value.is_object() {
         return false;
     }
+    if value["op"]
+        .as_str()
+        .is_some_and(|op| op.starts_with("terminal_"))
+    {
+        return crate::interactive::terminal_allowed(value);
+    }
+    // Only an opaque, one-use selection can pass this first check. The
+    // executor verifies its identity, current trust and actual grant next.
+    if value["codexMode"] == "full_access"
+        && !value["projectId"]
+            .as_str()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()))
+    {
+        return false;
+    }
     if value["op"] == "pick_project" {
-        return value == &json!({"op":"pick_project"});
+        return value == &json!({"op":"pick_project"})
+            || (value.as_object().is_some_and(|v| v.len() == 2)
+                && value["previousProjectId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()));
     }
     matches!(
         Request::deserialize(value),
         Ok(Snapshot {}
+            | FetchModels { .. }
+            | SaveProvider(_)
+            | DeleteProvider { .. }
+            | ConnectStatus { .. }
+            | CancelConnect { .. }
+            | SaveConnect { .. }
+            | SetWebPreferences { .. }
+            | SetAutostart { .. }
+            | SubmitCli {
+                authorized: true,
+                ..
+            }
             | CreateAssistant { .. }
             | SetDeletable { .. }
             | DeleteAssistant { .. }
@@ -221,6 +256,16 @@ pub fn browser_command_allowed(value: &Value) -> bool {
                 assistant_interaction: Some(_),
                 full_access_confirmed: None,
                 authorized: true,
+                ..
+            }
+            | Submit {
+                codex_mode: Some(CodexMode::FullAccess),
+                assistant_interaction: Some(_),
+                full_access_confirmed: Some(true),
+                project_id: Some(_),
+                project_authorized: Some(true),
+                authorized: true,
+                preapproval: None,
                 ..
             }
             | Cancel { .. }
@@ -284,6 +329,8 @@ impl CliSubmission for CliGrants {
 }
 
 pub struct Desktop {
+    terminals: crate::interactive::Terminals,
+    bundled_codex: Option<PathBuf>,
     connect: connect::Connect,
     worker: Worker,
     store: Store,
@@ -359,20 +406,21 @@ impl Desktop {
         login: impl Autostart + 'static,
         resources: &Path,
     ) -> Result<Self, String> {
-        Self::start(dir, login, Arc::new(Keychain), |store, vault| {
-            let binary = resources.join("codex-agent").join(if cfg!(windows) {
-                "codex.exe"
-            } else {
-                "codex"
-            });
+        let binary =
+            resources
+                .join("codex-agent")
+                .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+        let mut owner = Self::start(dir, login, Arc::new(Keychain), |store, vault| {
             #[cfg(windows)]
             let grants = CliGrants::unavailable();
             #[cfg(not(windows))]
             let grants = CliGrants::new(dir.join("cli-runs"), binary.clone())
                 .unwrap_or_else(|_| CliGrants::unavailable());
-            let worker = Worker::start(store, vault, grants.clone(), binary)?;
+            let worker = Worker::start(store, vault, grants.clone(), binary.clone())?;
             Ok((worker, Box::new(grants)))
-        })
+        })?;
+        owner.bundled_codex = Some(binary);
+        Ok(owner)
     }
 
     pub fn with_runtime(
@@ -398,6 +446,8 @@ impl Desktop {
         cleanup_credentials(&store, vault.as_ref());
         let (worker, cli) = spawn(store.clone(), vault.clone())?;
         Ok(Self {
+            terminals: crate::interactive::Terminals::default(),
+            bundled_codex: None,
             connect: connect::Connect::default(),
             worker,
             store,
@@ -449,7 +499,21 @@ impl Desktop {
         self.worker.projects().inbox.stop_fixture(id);
     }
 
+    /// A desktop terminal follows the saved source. A Web terminal supplies
+    /// an explicit source on open and receives no executable path.
+    pub fn codex_terminal_bundle(&self) -> Result<Option<PathBuf>, String> {
+        match self.store.codex_source().map_err(|e| e.to_string())? {
+            CodexSource::Bundled => self
+                .bundled_codex
+                .clone()
+                .map(Some)
+                .ok_or_else(|| cli::CliError::Bundled.to_string()),
+            CodexSource::Local => Ok(None),
+        }
+    }
+
     pub fn shutdown(&self) {
+        self.terminals.shutdown();
         self.cancel_connect();
         self.worker.stop();
     }
@@ -470,14 +534,49 @@ impl Desktop {
         &self,
         install: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
-        self.worker.install_if_idle(install)
+        self.worker.install_if_idle(|| {
+            if self.terminals.active() {
+                return Err("请先关闭交互终端，再安装更新。".into());
+            }
+            install()
+        })
+    }
+
+    fn terminal(&self, request: Value) -> Result<Value, String> {
+        if !crate::interactive::terminal_allowed(&request) {
+            return Err(INVALID.into());
+        }
+        let _active = self.worker.begin_mutation()?;
+        let opening = request["op"] == "terminal_open";
+        let roots = if opening {
+            let id = request["projectId"].as_str().ok_or(INVALID)?;
+            self.worker.projects().terminal_roots(&self.store, id)?
+        } else {
+            vec![]
+        };
+        self.terminals
+            .handle(request, roots, self.bundled_codex.as_deref())
+            .map_err(|message| {
+                if opening {
+                    format!("{message} 本次目录授权已使用，请重新选择后再试。")
+                } else {
+                    message
+                }
+            })
     }
 
     pub fn dispatch(&self, request: Value) -> Value {
         // Serde errors can contain submitted values, including secrets.
-        let reply = serde_json::from_value(request)
-            .map_err(|_| INVALID.to_owned())
-            .and_then(|request| self.execute(request));
+        let reply = if request["op"]
+            .as_str()
+            .is_some_and(|op| op.starts_with("terminal_"))
+        {
+            self.terminal(request)
+        } else {
+            serde_json::from_value(request)
+                .map_err(|_| INVALID.to_owned())
+                .and_then(|request| self.execute(request))
+        };
         reply.unwrap_or_else(|error| json!({"ok": false, "error": error}))
     }
 
@@ -521,12 +620,15 @@ impl Desktop {
                 let mut view = serde_json::to_value(db.snapshot().map_err(|e| e.to_string())?)
                     .map_err(|_| "无法读取本地数据。")?;
                 let projects = self.worker.projects();
+                let (ctrl, delegate) = db.web_preferences().map_err(|e| e.to_string())?;
+                view["webPreferences"] = json!({"ctrlToSend": ctrl, "defaultDelegation": delegate});
                 view["trustedProjects"] = json!(db.trusted_projects().map_err(|e| e.to_string())?);
                 view["projectApprovals"] = projects.inbox.pending(db);
                 view["reviewHistory"] = projects.inbox.history();
                 view["preapprovals"] = projects.preapprovals();
                 view["live"] = self.worker.live();
                 view["codexProcesses"] = self.worker.codex_processes();
+                view["codexVersion"] = json!(cli::codex_version());
                 view["codexSource"] = json!(db.codex_source().map_err(|e| e.to_string())?);
                 view["workerRunning"] = json!(self.worker.running());
                 view["autostart"] = json!(self.login.enabled());
@@ -778,6 +880,14 @@ impl Desktop {
                 db.delete_memory(&id).map_err(|e| e.to_string())?;
                 None
             }
+            SetWebPreferences {
+                ctrl_to_send,
+                default_delegation,
+            } => {
+                db.set_web_preferences(ctrl_to_send, default_delegation)
+                    .map_err(|e| e.to_string())?;
+                None
+            }
             SetAutostart { enabled } => {
                 self.login.set_enabled(enabled)?;
                 None
@@ -793,6 +903,21 @@ mod tests {
 
     #[cfg(feature = "local-ipc")]
     #[test]
+    fn browser_requires_explicit_full_access_for_a_project() {
+        let mut req = json!({"op":"submit","assistantId":"a","serviceId":"s","sessionId":null,
+            "prompt":"p","authorized":true,"codexMode":"full_access","assistantInteraction":false,
+            "projectId":uuid::Uuid::new_v4().to_string(),"projectAuthorized":true,
+            "fullAccessConfirmed":true});
+        assert!(browser_command_allowed(&req));
+        req["fullAccessConfirmed"] = json!(false);
+        assert!(!browser_command_allowed(&req));
+        req["fullAccessConfirmed"] = json!(true);
+        req["projectId"] = json!("/tmp");
+        assert!(!browser_command_allowed(&req));
+    }
+
+    #[cfg(feature = "local-ipc")]
+    #[test]
     fn browser_scope_is_narrower_than_the_desktop_owner() {
         assert!(browser_command_allowed(&json!({"op":"snapshot"})));
         assert!(browser_command_allowed(&json!({"op":"pick_project"})));
@@ -804,11 +929,21 @@ mod tests {
         assert!(browser_command_allowed(&send));
         send["codexMode"] = json!("full_access");
         send["fullAccessConfirmed"] = json!(true);
+        for allowed in [
+            json!({"op":"pick_project","previousProjectId":"x"}),
+            json!({"op":"submit_cli","assistantId":"a","backend":"codex","model":"m",
+                "prompt":"p","authorized":true,"apiKey":"test"}),
+            json!({"op":"delete_provider","id":"p"}),
+            json!({"op":"fetch_models","url":"u","protocol":"openai","apiKey":"test"}),
+            json!({"op":"set_autostart","enabled":true}),
+        ] {
+            assert!(browser_command_allowed(&allowed));
+        }
         for denied in [
             send,
             json!(["review_project", "q", true]),
             json!({"op":"snapshot","extra":null}),
-            json!({"op":"pick_project","previousProjectId":"x"}),
+            json!({"op":"pick_project","previousProjectId":null}),
             json!({"op":"pick_project","path":"/"}),
             json!({"op":"confirm_project_trust","projectId":"x","path":"/"}),
             json!({"op":"confirm_project_trust","projectId":null}),
@@ -817,12 +952,12 @@ mod tests {
             json!({"op":"submit","assistantId":"a","serviceId":"s","sessionId":null,
                 "prompt":"p","authorized":true}),
             json!({"op":"submit_cli","assistantId":"a","backend":"codex","model":"m",
-                "prompt":"p","authorized":true,"apiKey":"test"}),
+                "prompt":"p","authorized":false,"apiKey":"test"}),
             json!({"op":"configure","assistantId":"a","url":"u","model":"m",
                 "apiKey":"test","allowDelegation":false}),
-            json!({"op":"delete_provider","id":"p"}),
-            json!({"op":"fetch_models","url":"u","protocol":"openai","apiKey":"test"}),
-            json!({"op":"set_autostart","enabled":true}),
+            json!({"op":"delete_provider","id":"p","credential":"x"}),
+            json!({"op":"fetch_models","url":"u","protocol":"openai","apiKey":"test","redirect":"x"}),
+            json!({"op":"set_autostart","enabled":true,"args":"x"}),
             json!({"op":"answer_question","id":"q","answer":"a","approved":true}),
         ] {
             assert!(!browser_command_allowed(&denied));

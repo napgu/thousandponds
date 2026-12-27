@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { test, expect } from './fixture'
+import { test, expect, expectOnlySession } from './fixture'
 import { choose, combo, expectOptions } from './choices'
 
 const btn = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
@@ -103,7 +103,7 @@ test('全局设置跨重启保留，授权默认值只用于新绑定，现有�
   await expect(delegate).toBeChecked()
   await btn(p, '取消').click()
   await btn(p, '全局设置').click()
-  await expect(modal(p)).toContainText('内置 Codex 0.178.0')
+  await expect(modal(p)).toContainText('内置 Codex 0.180.0')
   await choose(combo(modal(p), '发送快捷键'), /^Ctrl \+ Enter 发送/)
   await modal(p).getByLabel('新建助手时默认授权管理下级并分派任务').uncheck()
   await p.reload()
@@ -137,7 +137,7 @@ test('助手默认使用内置 Codex，切到本机后可从进程列表回看�
   await create(p, '进程核对')
   const modes = combo(p, '执行方式')
   const single = ['Claude Code · 单次文本', 'OpenCode · 单次文本']
-  await expectOptions(modes, ['内置 Codex 0.178.0', '内置 Codex · 单次文本', ...single])
+  await expectOptions(modes, ['内置 Codex 0.180.0', '内置 Codex · 单次文本', ...single])
   await send(p, '内置任务文本')
   const source = combo(modal(p), '助手 Codex 来源')
   await btn(p, '全局设置').click()
@@ -149,7 +149,7 @@ test('助手默认使用内置 Codex，切到本机后可从进程列表回看�
   await expect(source).toContainText('本机 Codex')
   await btn(p, '关闭').click()
   await btn(p, '进程核对').click()
-  await expectOptions(modes, ['本机 Codex 0.178.0', '本机 Codex · 单次文本', ...single])
+  await expectOptions(modes, ['本机 Codex 0.180.0', '本机 Codex · 单次文本', ...single])
   await send(p, '等待取消', false)
 
   await p.getByRole('navigation').getByRole('button', { name: /Codex 进程/ }).click()
@@ -228,7 +228,7 @@ test('获取模型、补充自定义模型、切换全局默认，创建和编�
   await btn(p, '保存并绑定').click()
   await expect(btn(p, '模型服务')).toContainText('other-2')
   await send(p, '检查自定义模型')
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 
   await providers(p)
   await expect(card(p, '服务乙').getByRole('button', { name: '删除' })).toBeDisabled()
@@ -510,7 +510,7 @@ for (const [tool, provider, mode] of [
     await expect(p.locator('.task-info')).toContainText(text)
     await expect(p.locator('.task-info img')).toHaveCount(0)
     await expect(p.locator('body')).not.toContainText(synthetic)
-    expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+    await expectOnlySession(p)
     await btn(p, '助手').click()
     await choose(combo(p, '执行方式'), mode)
     await p.getByLabel('任务文本').fill('再发一次')
@@ -673,7 +673,7 @@ test('项目先确认信任，取消不执行，刷新后可查看和撤销，�
   await expect(p.locator('.history article')).toHaveCount(0)
   await btn(p, '更换项目').click()
   await trustDirectory(p, 'demo')
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 })
 
 async function submitProject(p: Page, prompt: string, firstUse = false) {
@@ -735,7 +735,7 @@ test('普通项目任务通过目录选择和逐项审批写入，移除项目�
   await last.getByRole('button', { name: '取消任务' }).click()
   await expect(last).toContainText('已取消')
   await expect(requests).toHaveCount(0)
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 })
 
 test('默认自动审核直接写入第二个非 Git 目录，下一次任务不继承目录', async ({ app: p }) => {
@@ -863,7 +863,7 @@ test('三层询问经源泉汇总，刷新后答复恢复原叶子，不混用�
   await expect(task.locator('.review-records')).toContainText(receipt)
   await expect(task.locator(':scope > ol')).toContainText(receipt)
   await expect(task.locator('.review-records')).not.toContainText('导出 currentName')
-  expect(await p.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0)
+  await expectOnlySession(p)
 })
 
 test('完全自主仅覆盖本次任务树的技术判断，下一次询问可拒绝且不能代替审批', async ({ app: p }) => {

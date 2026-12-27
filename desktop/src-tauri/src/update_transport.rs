@@ -196,9 +196,11 @@ mod tests {
             assert_eq!(
                 url.as_str(),
                 format!(
-                    "https://github.com/wsw12321/thousandponds/releases/download/update-{channel}/{expected}"
+                    "https://github.com/napgu/thousandponds/releases/download/update-{channel}/{expected}"
                 )
             );
+            // The old owner path returns a 301 to this page, not to the CDN.
+            assert_eq!(signed_cdn(url.as_str()).unwrap_err(), REDIRECT);
             #[cfg(all(target_os = "linux", feature = "updater-fixture"))]
             assert_eq!(
                 fixture_url(&url).unwrap().as_str(),

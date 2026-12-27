@@ -26,14 +26,14 @@ Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256
 1. 打开自己核对过的安装包。按[当前用户 NSIS 配置](../../desktop/src-tauri/tauri.windows.conf.json)安装，默认路径为 `%LOCALAPPDATA%\千潭阁\thousandponds.exe`。安装器提供简体中文和英文。缺少 WebView2 时由[官方引导器](https://v2.tauri.app/distribute/windows-installer/)联网补齐。离线设备需事先备好 WebView2。
 2. 从开始菜单打开千潭阁。侧栏底部「全局设置」可查看后台状态，选择「开启登录时启动」。只登记 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `千潭阁` 字符串，值为带双引号的应用路径和 `--background`。桌面只管理与当前程序匹配的值。路径与参数合计超过 260 个 UTF-16 代码单元或存在同名异值时不覆盖。任务管理器或组织策略仍可能禁止实际启动。
 3. 关闭窗口后工作线程继续运行。托盘菜单「打开千潭阁」或再次启动可恢复窗口。「退出并停止待命」会结束后台。独立终端需另行退出。睡眠、注销或关机期间不承诺在线。
-4. 需要手动操作项目时，打开侧栏「交互式 CLI」，选择工具、连接方式，阅读提示并确认本次项目授权。使用系统选择器选择项目，按提示核对实际目录并决定是否信任。在单独打开的控制台再次核对目录、账号或端点，按提示本人输入 `yes`。项目路径只是启动目录。原版工具能按其权限读取其他文件，项目内容、插件或命令都可能影响运行。
+4. 需要手动操作项目时，打开侧栏「交互式 CLI」，桌面 Codex 先核对「全局设置 → 助手 Codex 来源」。选择工具、连接方式，阅读提示并确认本次项目授权。使用系统选择器选择项目，按提示核对实际目录并决定是否信任。在单独打开的控制台再次核对目录、账号或端点，按提示本人输入 `yes`。项目路径只是启动目录。原版工具能按其权限读取其他文件，项目内容、插件或命令都可能影响运行。
 5. Windows 助手任务使用已授权的供应商服务，可选择 OpenAI Responses、OpenAI Chat Completions 或 Claude Messages。一次性 CLI 文本任务依赖 Unix 专用隔离，Windows 隐藏该选项并在后端拒绝。交互入口不接收任意程序、命令或脚本，不代替用户审批，不为助手创建任务或记忆。
 
 ## 助手项目开发与升级
 
 若正在使用预览版 .5，请在托盘选择「退出并停止待命」，确认后台进程完全退出，再重新备份整个 `%LOCALAPPDATA%\com.water555.thousandponds\local-v1`。请保留这份包含 .5 新数据的备份。首次启动会迁移到数据库 v3，旧版无法直接打开新库。先前的任务不获得项目权限。
 
-助手使用随包附带的 Codex 0.178.0。项目选择、受限查看和逐项批准的编辑无需另外安装 Codex。**离线构建和测试还需要 Windows 本身提供 [Microsoft Execution Containers](https://developers.openai.com/codex/windows/#mxc-compatibility) 的进程隔离能力**。这项能力不随安装包分发。请通过 Windows 更新使用 Windows 11 24H2（26100.9278 起）或 25H2（26200.9278 起）等支持版本。系统能力逐步启用，实际以设备和组织策略为准。应用已显式请求 MXC，无需修改个人 Codex 配置。缺失或被禁用时会在预检停止。请保持系统防护开启。
+助手使用随包附带的 Codex 0.180.0。项目选择、受限查看和逐项批准的编辑无需另外安装 Codex。**离线构建和测试还需要 Windows 本身提供 [Microsoft Execution Containers](https://developers.openai.com/codex/windows/#mxc-compatibility) 的进程隔离能力**。这项能力不随安装包分发。请通过 Windows 更新使用 Windows 11 24H2（26100.9278 起）或 25H2（26200.9278 起）等支持版本。系统能力逐步启用，实际以设备和组织策略为准。应用已显式请求 MXC，无需修改个人 Codex 配置。缺失或被禁用时会在预检停止。请保持系统防护开启。
 
 编译器、解释器和项目依赖不随包安装。按项目需要使用系统级安装。Python 检查 `%ProgramFiles%\Python314`、`Python313` 或 `Python312` 下的 `python.exe`，Node.js 检查 `%ProgramFiles%\nodejs\node.exe`。仅在用户目录中安装或调整 PATH 不生效。
 
@@ -56,17 +56,17 @@ Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256
 
 ## 三款原版程序
 
-请从厂商可信渠道获取指定版本。参见 [Codex Windows 说明](https://developers.openai.com/codex/windows/)、[Claude Code 安装帮助](https://code.claude.com/docs/en/setup) 和 [OpenCode 安装说明](https://opencode.ai/docs/)。助手使用安装包附带的 [Codex 0.178.0](内置Codex助手.md)。以下安装要求仅适用于手动打开的交互式 CLI。只接受下面已核验的 x64 原生文件。程序从 Windows 已知文件夹查找，不依赖搜索路径、批处理、PowerShell 包装脚本或 WSL。升级后的新版本需重新核验，不能靠重命名通过。安装包和 CLI 的架构要求均不包括 ARM64 或 32 位 Windows。
+请从厂商可信渠道获取指定版本。参见 [Codex Windows 说明](https://developers.openai.com/codex/windows/)、[Claude Code 安装帮助](https://code.claude.com/docs/en/setup) 和 [OpenCode 安装说明](https://opencode.ai/docs/)。助手使用安装包附带的 [Codex 0.180.0](内置Codex助手.md)。内置 Codex 及两个沙箱组件随包提供。下表适用于显式选用本机 Codex 或手动启动 Claude Code、OpenCode。只接受下面已核验的 x64 原生文件。程序从 Windows 已知文件夹查找，不依赖搜索路径、批处理、PowerShell 包装脚本或 WSL。升级后的新版本需重新核验，不能靠重命名通过。安装包和 CLI 的架构要求均不包括 ARM64 或 32 位 Windows。
 
 | 工具 | 支持的本机安装布局 | 独立 API 路径 |
 | --- | --- | --- |
-| [Codex 0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0) | [官方安装器](https://github.com/openai/codex/blob/rust-v0.178.0/scripts/install/install.ps1)的 `%USERPROFILE%\.codex\packages\standalone\current` 须指向该目录下 `releases\0.178.0-x86_64-pc-windows-msvc`。也可将官方 `codex-package-x86_64-pc-windows-msvc.tar.gz` 的完整包目录放在 `%LOCALAPPDATA%\Programs\OpenAI\Codex`，包含 `bin\codex.exe`、`codex-package.json`、`codex-path` 与 `codex-resources` | Responses，`/v1/responses` |
+| [Codex 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0) | [官方安装器](https://github.com/openai/codex/blob/rust-v0.180.0/scripts/install/install.ps1)的 `%USERPROFILE%\.codex\packages\standalone\current` 须指向该目录下 `releases\0.180.0-x86_64-pc-windows-msvc`。也可将官方 `codex-package-x86_64-pc-windows-msvc.tar.gz` 的完整包目录放在 `%LOCALAPPDATA%\Programs\OpenAI\Codex`，包含 `bin\codex.exe`、`codex-package.json`、`codex-path` 与 `codex-resources` | Responses，`/v1/responses` |
 | [Claude Code 2.1.351](https://code.claude.com/docs/en/setup) | `%USERPROFILE%\.local\bin\claude.exe`。需要 Git Bash 的功能请按原版说明另备 Git for Windows，标准 `Program Files\Git\cmd` 可加入受限搜索路径 | Anthropic Messages，`/v1/messages` |
 | [OpenCode 2.6.1](https://github.com/anomalyco/opencode/releases/tag/v2.6.1) | 将官方 Windows x64 或 baseline ZIP 中的 `opencode.exe` 放在 `%LOCALAPPDATA%\Programs\OpenCode` 或 `%USERPROFILE%\.opencode\bin`。不支持 AVX2 的 CPU 仅允许 baseline | Chat Completions，`/v1/chat/completions` |
 
 另支持标准 `%APPDATA%\npm\node_modules` 下厂商原生包的平铺或嵌套安装。Codex 使用 `@openai/codex-win32-x64` 中的完整 vendor 包。Claude Code 使用 `@anthropic-ai/claude-code-win32-x64`，OpenCode 使用 `@opencode/cli-windows-x64` 或其 `-baseline` 包。后两者也检查对应主包安装后生成的原生 EXE。脚本、全局自定义前缀、未核验复制品或网络目录均不作为替代入口。
 
-可用 PowerShell 的 `Get-FileHash -LiteralPath $path -Algorithm SHA256` 核对所选程序，`$path` 为本机 EXE 的完整路径。比对[大小及主程序摘要](../../crates/runtime/src/cli/windows.rs)与 [Codex 附属文件清单](../../crates/runtime/src/cli/codex-windows-x64.sha256)。完整性核对覆盖 Codex 的隔离、执行及资源组件。每次进入控制台会重新查找程序，启动前再次校验并持有只读句柄。此处不提供下载执行脚本。
+可用 PowerShell 的 `Get-FileHash -LiteralPath $path -Algorithm SHA256` 核对所选程序，`$path` 为本机 EXE 的完整路径。比对[Codex 主程序和沙箱组件摘要](../../scripts/codex.json)、[其他原版程序大小与摘要](../../crates/runtime/src/cli/windows.rs)与 [Codex 附属文件清单](../../crates/runtime/src/cli/codex-windows-x64.sha256)。完整性核对覆盖 Codex 的隔离、执行及资源组件。每次进入控制台会重新查找程序，启动前再次校验并持有只读句柄。此处不提供下载执行脚本。
 
 ## 连接方式与数据
 
@@ -98,7 +98,7 @@ cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml
 
 ## 2026 年 12 月 18 日验收记录
 
-本次验证以 [`bdf167f`](https://github.com/wsw12321/thousandponds/commit/bdf167fac0a4648e74d2bf04a8cda5edfcbbf5e7) 的程序和测试为准。使用一次性 Windows Server 2022 x64 桌面、MSVC、Rust 1.100.1、Node.js 24 和模拟服务。构建与安装过程需要获取依赖，验证模型请求只使用本机替身。未登录个人账号，也未读取真实凭据。
+本次验证以 [`bdf167f`](https://github.com/napgu/thousandponds/commit/bdf167fac0a4648e74d2bf04a8cda5edfcbbf5e7) 的程序和测试为准。使用一次性 Windows Server 2022 x64 桌面、MSVC、Rust 1.100.1、Node.js 24 和模拟服务。构建与安装过程需要获取依赖，验证模型请求只使用本机替身。未登录个人账号，也未读取真实凭据。
 
 | 范围 | 实测结果 |
 | --- | --- |
@@ -109,9 +109,9 @@ cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml
 | Linux 回归 | Rust 工作区 65 项、Tauri 外壳 8 项、Playwright 页面 16 项通过。原版单次 CLI 集成测试需要三款指定程序、bwrap 和 socat，本次未运行。 |
 | 交叉构建与其他平台 | Linux 上另行生成 `x86_64-pc-windows-gnu` 未签名包，校验 NSIS 归档、解包后的 AMD64 主程序和 WebView2Loader.dll。此 GNU 包未上机运行。macOS 预检脚本 7 项通过，未在 Mac 上运行应用。 |
 
-**安装包校验**　[原生验证日志](https://github.com/wsw12321/thousandponds/actions/runs/50223645050)中记录的 MSVC 安装包 SHA-256 为 `e2f0c52490db9d2793cd7110138e9679aaa5f821e434a1dd80c5378eb46541f1`。工作流没有上传二进制，运行器回收后无该文件下载。Linux 交叉构建的 GNU 安装包 SHA-256 为 `7774522fb2fcee3ef418042f2761d1f6c8640d42266c71a8103c0952a6e9597f`。两者不可互用摘要或实测结论。
+**安装包校验**　[原生验证日志](https://github.com/napgu/thousandponds/actions/runs/50223645050)中记录的 MSVC 安装包 SHA-256 为 `e2f0c52490db9d2793cd7110138e9679aaa5f821e434a1dd80c5378eb46541f1`。工作流没有上传二进制，运行器回收后无该文件下载。Linux 交叉构建的 GNU 安装包 SHA-256 为 `7774522fb2fcee3ef418042f2761d1f6c8640d42266c71a8103c0952a6e9597f`。两者不可互用摘要或实测结论。
 
-**复测过程**　[首轮](https://github.com/wsw12321/thousandponds/actions/runs/50220960228)暴露了界面控件发现超时、崩溃测试路径和进程退出判断问题。改用进程与窗口句柄定位、已安装 WebView2 的页面操作、绝对目录和进程实际退出检查。[第二轮](https://github.com/wsw12321/thousandponds/actions/runs/50222669507)通过安装及桌面流程，在预检时暴露出清理环境后的系统目录解析问题。修复保留了必要的系统路径展开变量，并在独立 API 进程启动前再次清空环境、设置本次私有目录。
+**复测过程**　[首轮](https://github.com/napgu/thousandponds/actions/runs/50220960228)暴露了界面控件发现超时、崩溃测试路径和进程退出判断问题。改用进程与窗口句柄定位、已安装 WebView2 的页面操作、绝对目录和进程实际退出检查。[第二轮](https://github.com/napgu/thousandponds/actions/runs/50222669507)通过安装及桌面流程，在预检时暴露出清理环境后的系统目录解析问题。修复保留了必要的系统路径展开变量，并在独立 API 进程启动前再次清空环境、设置本次私有目录。
 
 ## 仍需人工完成
 

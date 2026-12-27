@@ -90,9 +90,16 @@ function Wait-Check([string] $what, [scriptblock] $test, [int] $seconds = 30) {
     throw "Timed out waiting for $what"
 }
 
-function Test-WebView([string]$action) {
-    node "$PSScriptRoot/../desktop/tests/windows-webview.mjs" $port $action
-    if ($LASTEXITCODE) { throw "Installed WebView2 failed $action" }
+function Test-LauncherBrowser([string]$action) {
+    node "$PSScriptRoot/../desktop/tests/windows-webview.mjs" $port $action $app.Id
+    if ($LASTEXITCODE) { throw "Installed browser flow failed $action" }
+    $children = @(Get-CimInstance Win32_Process -Filter "Name='thousandponds.exe' AND ParentProcessId=$($app.Id)" |
+        Where-Object { $_.ExecutablePath -eq $exe -and $_.CommandLine -match '\s"?--web-child"?\s*$' })
+    if ($children.Count -ne 1) { throw 'Expected one web child of the installed launcher.' }
+    $null = Wait-Check 'interactive helper shutdown' {
+        @(Get-CimInstance Win32_Process -Filter "Name='thousandponds.exe' AND ParentProcessId=$($app.Id)" |
+            Where-Object { $_.ExecutablePath -eq $exe -and $_.CommandLine -match '^\s*(?:"[^"]+"|\S+)\s+"?--native-tui"?(?:\s|$)' }).Count -eq 0
+    } 15
 }
 
 function Show-ExistingWindow {
@@ -129,13 +136,17 @@ Write-Host 'PASS  Current-user NSIS installation and registration'
 $pins = Get-Content -LiteralPath "$PSScriptRoot/codex.json" -Raw | ConvertFrom-Json -AsHashtable
 $files = $pins.notices
 $files['codex.exe'] = $pins.platforms['win32-x64'].sha256
+$helpers = $pins.platforms['win32-x64'].helpers
+foreach ($name in $helpers.Keys) {
+    $files[$name] = $helpers[$name].sha256
+}
 foreach ($name in $files.Keys) {
     $path = Join-Path $install "codex-agent\$name"
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $files[$name]) {
         throw "Unexpected bundled Codex file: $name"
     }
 }
-Write-Host 'PASS  Bundled Codex program and license files'
+Write-Host 'PASS  Bundled Codex program, sandbox helpers and license files'
 try {
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.UseShellExecute = $false
@@ -166,11 +177,11 @@ try {
     }
 
     Show-ExistingWindow
-    Test-WebView consent
-    Write-Host 'PASS  Background startup, foreground handoff, WebView2, React, IPC and CLI consent gate'
+    Test-LauncherBrowser consent
+    Write-Host 'PASS  Background startup, foreground handoff, launcher, browser and CLI consent gate'
 
     foreach ($enabled in @($true, $false, $true)) {
-        if ($enabled) { Test-WebView enable } else { Test-WebView disable }
+        if ($enabled) { Test-LauncherBrowser enable } else { Test-LauncherBrowser disable }
         $null = Wait-Check 'current-user startup setting' {
             $value = Get-StartupCommand HKEY_CURRENT_USER
             if ($enabled) { $value -eq ('"' + $exe + '" --background') } else { $null -eq $value }
@@ -184,7 +195,7 @@ try {
         ![AppWindow]::IsWindowVisible($hwnd)
     }
     Show-ExistingWindow
-    Test-WebView restored
+    Test-LauncherBrowser restored
     Write-Host 'PASS  Close-to-background and single-instance restore'
 
     # Read only the fresh application database. No credential or task contents.
@@ -192,7 +203,7 @@ try {
 import { DatabaseSync } from "node:sqlite";
 const db = new DatabaseSync(process.argv[2], { readOnly: true });
 if (db.prepare("PRAGMA quick_check").get().quick_check !== "ok") throw Error("SQLite integrity");
-for (const table of ["assistants", "services", "tasks", "memories"]) {
+for (const table of ["assistants", "services", "tasks", "memories", "desktop_project_trust"]) {
   if (db.prepare("SELECT count(*) AS n FROM " + table).get().n !== 0) throw Error("Unexpected records");
 }
 db.close();
@@ -207,6 +218,12 @@ db.close();
         if (!$app.WaitForExit(10000)) { throw 'Test application did not stop.' }
     }
     $app = $null
+    # The launcher and loopback server share the installed executable.
+    # EOF on the private pipe must stop the child before NSIS removes it.
+    $null = Wait-Check 'launcher and web child exit' {
+        @(Get-Process -Name thousandponds -ErrorAction SilentlyContinue |
+            Where-Object { !$_.HasExited -and $_.Path -eq $exe }).Count -eq 0
+    } 10
     Invoke-Setup $uninstaller
     $null = Wait-Check 'uninstall and startup cleanup' {
         !(Test-Path -LiteralPath $registration) -and !(Test-Path -LiteralPath $exe) -and

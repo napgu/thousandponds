@@ -103,7 +103,10 @@ class PreviewBuild(unittest.TestCase):
             prefix = "codex-agent\\" if self.target == "windows" else "usr/lib/千潭阁/codex-agent/"
             binary = (prefix + "codex.exe" if self.target == "windows"
                       else "usr/libexec/thousandponds/codex-agent/codex")
-            self.assertIn(command[-1], [binary, prefix + "LICENSE", prefix + "NOTICE", prefix + "RATATUI-LICENSE"])
+            expected = [binary, prefix + "LICENSE", prefix + "NOTICE", prefix + "RATATUI-LICENSE"]
+            if self.target == "windows":
+                expected.extend([prefix + "codex-command-runner.exe", prefix + "codex-windows-sandbox-setup.exe"])
+            self.assertIn(command[-1], expected)
             self.assertRegex(digest, "^[0-9a-f]{64}$")
             return
         self.assertIn(command[-1], ("thousandponds.exe", "usr/bin/thousandponds"))
@@ -113,7 +116,7 @@ class PreviewBuild(unittest.TestCase):
             header = (elf(False) + b"__TAURI_BUNDLE_TYPE_VAR_APP" +
                       f"ThousandPonds-AppImage-v1:{self.version}\0".encode())
         return b"\0".join([header, release.APP_ID.encode(), b"ThousandPonds-Updater",
-                           *(value.encode() for value in common.keys().values())])
+                           release.DOWNLOAD.encode(), *(value.encode() for value in common.keys().values())])
 
     def invoke(self, command):
         argv = ["preview_build.py", command, "--version", self.version, "--source", SOURCE,

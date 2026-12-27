@@ -44,7 +44,7 @@ class PublicDownload(unittest.TestCase):
         self.assertEqual(self.sleep.call_args_list, [call(2), call(5)])
         self.assertEqual(self.connect.call_args_list, [call("github.com", timeout=15)] * 3 +
                          [call("release-assets.githubusercontent.com", timeout=15)])
-        path = "/wsw12321/thousandponds/releases/download/update-preview/linux-x86_64.json"
+        path = "/napgu/thousandponds/releases/download/update-preview/linux-x86_64.json"
         headers = {"Cache-Control": "no-cache", "User-Agent": "ThousandPonds-Updater"}
         self.assertEqual(self.conn.request.call_args_list, [call("GET", path, headers=headers)] * 3 +
                          [call("GET", TARGET, headers=headers)])
@@ -65,7 +65,7 @@ class PublicDownload(unittest.TestCase):
             self.conn.getresponse.return_value = response
             download.verify_public(TAG, path, sign)
             self.assertEqual(self.conn.request.call_args.args[1],
-                             f"/wsw12321/thousandponds/releases/download/{TAG}/{name}")
+                             f"/napgu/thousandponds/releases/download/{TAG}/{name}")
 
     def test_local_packages_and_signatures_are_versioned_downloads_only(self):
         for archive in LOCAL:
@@ -106,7 +106,8 @@ class PublicDownload(unittest.TestCase):
         self.connect.assert_not_called()
 
     def test_no_other_hosts_paths_or_additional_redirects(self):
-        for link in [LINK.replace("https:", "http:"), LINK.replace(".com/", ".com.evil/"),
+        for link in ["https://github.com/napgu/thousandponds/releases/download/update-preview/linux-x86_64.json",
+                     LINK.replace("https:", "http:"), LINK.replace(".com/", ".com.evil/"),
                      LINK.replace("://", "://user@"), LINK.replace(".com/", ".com:8443/"),
                      LINK.replace("1500988729", "1"), LINK.replace("/1234", "/sub/1234"),
                      LINK.replace("/1234", "/%2F1234"), LINK + "#fragment", LINK + "\r\nX: header"]:

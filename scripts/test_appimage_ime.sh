@@ -102,56 +102,11 @@ until win=$(xdotool search --onlyvisible --limit 1 --name '^千潭阁$') &&
     fi
     sleep .25
 done
-# Use the first sidebar row, independent of the dashboard cards and recent tasks.
-# These coordinates are relative to the default 1280×820 window on the Xvfb display.
-# The native window can appear well before WebKit paints the first snapshot.
-sleep 8
-xdotool mousemove --window "$win" 90 383 sleep .4 mousedown 1 sleep .15 mouseup 1 sleep .6 click 1 sleep 2
-xdotool mousemove --window "$win" 500 660 sleep .3 mousedown 1 sleep .15 mouseup 1 sleep .5
-
-check_tasks() {
-    python3 -IB - "$@" <<'PY'
-import os, sqlite3, sys
-with sqlite3.connect(os.environ["DB"]) as db:
-    actual = [row[0] for row in db.execute("SELECT prompt FROM tasks")]
-    if actual != sys.argv[1:]:
-        raise SystemExit(f"Expected {sys.argv[1:]}, got {actual}")
-    print("Submitted", actual)
-PY
-}
-
-case "$engine" in
-    fcitx)
-        module=fcitx5
-        fcitx5-remote -o
-        fcitx5-remote -s pinyin
-        sleep .4
-        test "$(fcitx5-remote)" = 2
-        ;;
-    ibus)
-        # Some IBus releases return 1 even after switching. Verify the active engine.
-        module=ibus
-        ibus engine libpinyin || :
-        sleep .4
-        test "$(ibus engine)" = libpinyin
-        ;;
-    explicit)
-        grep -zFxq "GTK_IM_MODULE_FILE=$GTK_IM_MODULE_FILE" "/proc/$app/environ"
-        grep -zFxq "GTK_IM_MODULE=$GTK_IM_MODULE" "/proc/$app/environ"
-        ;;
-esac
-
-expected=nihao
-if [[ "$engine" == fcitx || "$engine" == ibus ]]; then
-    grep -m1 -E "/appimage_extracted_.*/im-$module\.so" "/proc/$app/maps"
-    # Enter commits raw pinyin. Space then selects the first candidate.
-    xdotool key --delay 120 n i h a o sleep .4 key Return sleep .6
-    check_tasks
-    xdotool key --delay 120 n i h a o sleep .4 key space sleep .4
-    check_tasks
-    expected=nihao你好
-else
-    xdotool key --delay 100 n i h a o
+# Use the actual launcher shortcut, then send key events to the browser
+# focused by Playwright. Never put the ticket in argv, stderr or screenshots.
+if [[ "$engine" == explicit ]]; then
+    grep -zFxq "GTK_IM_MODULE_FILE=$GTK_IM_MODULE_FILE" "/proc/$app/environ"
+    grep -zFxq "GTK_IM_MODULE=$GTK_IM_MODULE" "/proc/$app/environ"
 fi
-xdotool key Return sleep 1
-check_tasks "$expected"
+export CHROMIUM_PATH="${CHROMIUM_PATH:-$(command -v google-chrome)}"
+node desktop/tests/linux-browser.mjs "$win" "$engine"

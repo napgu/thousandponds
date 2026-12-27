@@ -23,7 +23,7 @@ MAX_INSTALLER = 128 * 1024 * 1024
 MAX_APPIMAGE = 256 * 1024 * 1024
 PRODUCT = "千潭阁"
 APP_ID = "com.water555.thousandponds"
-DOWNLOAD = "https://github.com/wsw12321/thousandponds/releases/download"
+DOWNLOAD = "https://github.com/napgu/thousandponds/releases/download"
 KEY = "TAURI_SIGNING_PRIVATE_KEY"
 PASSWORD = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
 CHANNELS = ("stable", "preview")
@@ -161,6 +161,7 @@ def check_updater(app, keys, fixture_marker, local_fixture):
     # transports. Refuse a test build even if both expected keys are present.
     require((b"ThousandPonds-Updater" in app) != local_fixture and
             (fixture_marker in app) == local_fixture, "Unexpected updater transport")
+    require(DOWNLOAD.encode("ascii") in app, "Packaged application is missing the canonical update origin")
     require(all(value.encode("ascii") in app for value in keys.values()),
             "Packaged application is missing one or both channel public keys")
 
@@ -197,6 +198,8 @@ def check_codex(command, *, windows):
     # executable in libexec so verification remains byte-identical.
     binary = prefix + "codex.exe" if windows else "usr/libexec/thousandponds/codex-agent/codex"
     read_member([*command, binary], pin["size"], digest=pin["sha256"])
+    for name, helper in pin.get("helpers", {}).items():
+        read_member([*command, prefix + name], helper["size"], digest=helper["sha256"])
     for notice, digest in pins["notices"].items():
         read_member([*command, prefix + notice], 64 * 1024, digest=digest)
 

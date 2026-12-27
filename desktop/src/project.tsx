@@ -13,9 +13,36 @@ const visible = (text: string) => text.replace(
   escapeChar,
 )
 // A newline in a folder name must never look like another selected root.
-const visiblePath = (path: string) => path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, escapeChar)
+export const visiblePath = (path: string) => path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, escapeChar)
 export const projectPaths = ({ paths }: Project) => paths.map((path, i) =>
   (paths.length > 1 ? `@${i + 1}  ` : '') + visiblePath(path)).join('\n')
+
+function permission(value: boolean | null | undefined) {
+  return value === true ? '允许' : value === false ? '拒绝' : '未知'
+}
+
+export function DirectoryAccess({ project }: { project: Project }) {
+  const { directoryAccess, paths } = project
+  if (!directoryAccess?.length) return null
+  return (
+    <section className="directory-access" aria-label="系统权限预检">
+      <h3>系统权限预检</h3>
+      {paths.map((path, index) => {
+        // Only show results for the matching directory, never one from another root.
+        const entry = directoryAccess[index]?.path === path ? directoryAccess[index] : undefined
+        return (
+          <div key={path}>
+            <code dir="ltr">{visiblePath(path)}</code>
+            <small className={entry?.create === false ? 'caution' : undefined}>
+              进入 {permission(entry?.enter)} · 列出 {permission(entry?.list)} · 创建 {permission(entry?.create)}
+            </small>
+          </div>
+        )
+      })}
+      <small>创建或替换文件以实际操作结果为准。信任目录和审批不会改变系统权限。</small>
+    </section>
+  )
+}
 
 export function ProjectTrust({ modal }: { modal: Extract<Modal, { name: 'trust' }> }) {
   const { busy, error, show, write } = useApp()
@@ -27,6 +54,7 @@ export function ProjectTrust({ modal }: { modal: Extract<Modal, { name: 'trust' 
       <ul className="box trust-paths" aria-label="待信任的实际目录">
         {project.pendingTrust.map((path) => <li key={path}><bdi dir="ltr">{visiblePath(path)}</bdi></li>)}
       </ul>
+      <DirectoryAccess project={project} />
       <p>千潭阁会把以上目录保存在本机当前用户的配置中，并自动信任所有子目录。你可以在「全局设置」中撤销信任。</p>
       <p>发送任务仍需单独授权。信任目录不会改变 Codex 沙箱、审批模式或系统权限。</p>
       <footer>
@@ -114,7 +142,7 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
       ? '请检查相对路径。不能含有隐藏项、通配符、首尾空格或末尾斜杠。'
       : ''
   const preapproval = { writePaths, commands: allowed, minutes }
-  const blocked = busy || (delegated && (!canDelegate || !!invalid))
+  const blocked = busy || (full && snapshot.webFeatures?.fullAccess !== true) || (delegated && (!canDelegate || !!invalid))
   function fillScope(all: boolean) {
     confirm(false)
     setPaths(all ? '.' : '')
@@ -140,6 +168,7 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
           {command.assistantInteraction && '。Codex 原生询问可能涉及授权，始终由我答复。'}
         </dd>
       </dl>
+      <DirectoryAccess project={project} />
       <p className="copy box project-prompt" tabIndex={0}>{visible(command.prompt)}</p>
       <p>
         {command.recursive ? '仅叶子助手执行，上级拆分并汇总。' : ''}
@@ -211,6 +240,7 @@ export function ProjectGrant({ modal }: { modal: Extract<Modal, { name: 'project
         <label className="check warning">
           <input type="checkbox" checked={fullAccessConfirmed} disabled={busy} onChange={(e) => confirmFullAccess(e.target.checked)} />
           我明确启用 Full Access，取消本次任务树的 Codex 文件和网络沙箱。千潭阁仍限制项目工具和操作授权，不允许越界、联网、安装或发布。
+          {snapshot.webFeatures && '发送后还需在本机确认。'}
         </label>
       )}
       <label className="check project-consent">
